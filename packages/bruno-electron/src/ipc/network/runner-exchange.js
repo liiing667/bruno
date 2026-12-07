@@ -1,8 +1,8 @@
 const { runnerExchanges } = require('../../services/runner-exchange');
 
 const createRunnerExchangeEmitters = (mainWindow) => {
-  const sendRunnerRequestSent = async ({ requestUid, requestSent, eventData }) => {
-    const stored = await runnerExchanges.store({ requestUid, eventData, requestSent });
+  const sendRunnerRequestSent = async ({ requestUid, requestSent, eventData, runLease = null }) => {
+    const stored = await runnerExchanges.store({ requestUid, eventData, requestSent, runLease });
 
     mainWindow.webContents.send('main:run-folder-event', {
       type: 'request-sent',
@@ -11,8 +11,8 @@ const createRunnerExchangeEmitters = (mainWindow) => {
     });
   };
 
-  const sendRunnerResponseReceived = async ({ requestUid, responseReceived, error, eventData, disableParsingResponseJson }) => {
-    const stored = await runnerExchanges.store({ requestUid, eventData, responseReceived, disableParsingResponseJson });
+  const sendRunnerResponseReceived = async ({ requestUid, responseReceived, error, eventData, disableParsingResponseJson, runLease = null }) => {
+    const stored = await runnerExchanges.store({ requestUid, eventData, responseReceived, disableParsingResponseJson, runLease });
 
     mainWindow.webContents.send('main:run-folder-event', {
       type: 'response-received',

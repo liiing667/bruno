@@ -1560,6 +1560,10 @@ const registerNetworkIpc = (mainWindow) => {
       const collectionPath = collection.pathname;
       const folderUid = folder ? folder.uid : null;
       const cancelTokenUid = uuid();
+      // Ownership generation for this batch: every archive store in the run carries this lease.
+      // Clearing results (or starting another run) revokes/supersedes it so late saves from this
+      // execution can only wind down and cannot recreate cleared records.
+      const runLease = runnerExchanges.beginRun(collectionUid);
       const brunoConfig = getBrunoConfig(collectionUid, collection);
       const scriptingConfig = get(brunoConfig, 'scripts', {});
       scriptingConfig.runtime = getJsSandboxRuntime(collection);
@@ -1965,7 +1969,7 @@ const registerNetworkIpc = (mainWindow) => {
             // todo:
             // i have no clue why electron can't send the request object
             // without safeParseJSON(safeStringifyJSON(request.data))
-            await sendRunnerRequestSent({ requestUid, requestSent, eventData });
+            await sendRunnerRequestSent({ requestUid, requestSent, eventData, runLease });
 
             currentAbortController = new AbortController();
             request.signal = currentAbortController.signal;
@@ -2056,7 +2060,8 @@ const registerNetworkIpc = (mainWindow) => {
                   url: response.request ? response.request.protocol + '//' + response.request.host + response.request.path : null
                 },
                 disableParsingResponseJson: Boolean(request.__brunoDisableParsingResponseJson),
-                eventData
+                eventData,
+                runLease
               });
             } catch (error) {
               // Skip further processing if request was cancelled
@@ -2095,7 +2100,8 @@ const registerNetworkIpc = (mainWindow) => {
                   error: error ? error.message : 'An error occurred while running the request',
                   responseReceived: response,
                   eventData,
-                  disableParsingResponseJson: Boolean(request.__brunoDisableParsingResponseJson)
+                  disableParsingResponseJson: Boolean(request.__brunoDisableParsingResponseJson),
+                  runLease
                 });
               } else {
                 await executeRequestOnFailHandler(request, error, (onFailScriptResult) => {
