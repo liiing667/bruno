@@ -15,14 +15,15 @@ const renderReview = (store, {
   edited = [],
   conflictingFields = [],
   collectionDrift = { edited, modified: edited, missing: [], localOnly: [] },
-  isLoading = false
+  isLoading = false,
+  specDriftOverride = null
 } = {}) => {
   const onApplySync = jest.fn();
   const utils = render(
     <Provider store={store}>
       <ThemeProvider theme={themes.light}>
         <SyncReviewPage
-          specDrift={specDrift}
+          specDrift={specDriftOverride || specDrift}
           remoteDrift={{ modified: [{ ...pets, conflictingFields }], missing: [], localOnly: [], inSync: [] }}
           collectionDrift={collectionDrift}
           collectionPath="/collections/pets"
@@ -93,5 +94,35 @@ describe('SyncReviewPage', () => {
 
     renderReview(store);
     expect(screen.getByTestId('openapi-sync-decision-keep')).toHaveClass('selected');
+  });
+
+  it('shows combined-auth endpoints as blocked and keeps Sync disabled so the auth requirement is never downgraded', () => {
+    const blockedEndpoint = {
+      id: 'GET:/double-locked',
+      method: 'GET',
+      path: '/double-locked',
+      schemeNames: ['bearerAuth', 'apiKeyAuth'],
+      reason: 'Requires bearerAuth + apiKeyAuth at the same time, but a Bruno request supports a single auth mode'
+    };
+    renderReview(createStore(), {
+      specDriftOverride: {
+        added: [],
+        modified: [],
+        removed: [],
+        newSpec: { openapi: '3.0.0', paths: {} },
+        blockedAuthEndpoints: [blockedEndpoint]
+      }
+    });
+
+    const row = screen.getByTestId('openapi-sync-blocked-auth-GET:/double-locked');
+    expect(row).toBeInTheDocument();
+    expect(row).toHaveTextContent('bearerAuth + apiKeyAuth');
+    expect(screen.getByTestId('openapi-sync-blocked-auth-badge')).toBeInTheDocument();
+
+    const applyButton = screen.getByTestId('openapi-sync-apply');
+    expect(applyButton).toBeDisabled();
+    expect(applyButton).toHaveTextContent('Blocked: 1 endpoint cannot be synced');
+    // A blocked row offers no accept/keep decision that could apply the downgrade.
+    expect(screen.queryByTestId('openapi-sync-decision-accept')).not.toBeInTheDocument();
   });
 });

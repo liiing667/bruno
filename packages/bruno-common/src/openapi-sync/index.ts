@@ -17,6 +17,9 @@ interface OpenApiSyncConfig {
   requestNameSource?: RequestNameSource;
   lastSyncDate?: string;
   specHash?: string;
+  // Binds the stored spec, its endpoints and the sync status to one release
+  // revision so a reopened collection never mixes two sync generations.
+  releaseId?: string;
   autoCheck: boolean;
   autoCheckInterval: number;
 }
@@ -41,6 +44,7 @@ export const normalizeOpenApiSyncConfigs = (entries: unknown): OpenApiSyncConfig
     ...(REQUEST_NAME_SOURCES.includes(entry.requestNameSource) && { requestNameSource: entry.requestNameSource }),
     ...(entry.lastSyncDate && { lastSyncDate: entry.lastSyncDate }),
     ...(entry.specHash && { specHash: entry.specHash }),
+    ...(typeof entry.releaseId === 'string' && entry.releaseId !== '' && { releaseId: entry.releaseId }),
     autoCheck: entry.autoCheck !== false,
     autoCheckInterval: entry.autoCheckInterval || 5
   }));

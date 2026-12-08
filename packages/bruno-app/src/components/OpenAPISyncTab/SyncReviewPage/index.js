@@ -6,6 +6,7 @@ import {
   IconArrowRight,
   IconArrowsDiff,
   IconInfoCircle,
+  IconShieldLock,
   IconLoader2
 } from '@tabler/icons';
 import Button from 'ui/Button';
@@ -15,6 +16,7 @@ import ExpandableEndpointRow from '../EndpointChangeSection/ExpandableEndpointRo
 import ConfirmSyncModal from '../ConfirmSyncModal';
 import SpecDiffModal from '../SpecDiffModal';
 import Help from 'components/Help';
+import MethodBadge from 'ui/MethodBadge';
 import { setReviewDecision, setReviewDecisions } from 'providers/ReduxStore/slices/openapi-sync';
 import { categorizeEndpoints } from '../utils';
 
@@ -55,6 +57,12 @@ const SyncReviewPage = ({
 
   const conflictCount = specUpdatedEndpoints.filter((ep) => ep.conflict).length;
   const hasConflicts = conflictCount > 0;
+
+  // Endpoints whose OpenAPI security combines several schemes (AND) cannot be
+  // mapped to a single Bruno auth mode. They are blocked, not silently
+  // downgraded, and keep the sync button disabled until the spec is fixed.
+  const blockedAuthEndpoints = specDrift?.blockedAuthEndpoints || remoteDrift?.blockedAuthEndpoints || [];
+  const hasBlockedAuth = blockedAuthEndpoints.length > 0;
 
   // Track decisions in Redux (persisted across navigations)
   const savedDecisions = tabUiState.reviewDecisions || {};
@@ -152,14 +160,16 @@ const SyncReviewPage = ({
     });
   };
 
-  const totalChanges = specAddedEndpoints.length + specUpdatedEndpoints.length + localUpdatedEndpoints.length + specRemovedEndpoints.length;
-  const hasRemoteUpdates = specAddedEndpoints.length + specUpdatedEndpoints.length + specRemovedEndpoints.length > 0;
+  const totalChanges = specAddedEndpoints.length + specUpdatedEndpoints.length + localUpdatedEndpoints.length + specRemovedEndpoints.length + blockedAuthEndpoints.length;
+  const hasRemoteUpdates = specAddedEndpoints.length + specUpdatedEndpoints.length + specRemovedEndpoints.length + blockedAuthEndpoints.length > 0;
 
-  const buttonLabel = unresolvedConflicts > 0
-    ? `Resolve ${unresolvedConflicts} conflict${unresolvedConflicts !== 1 ? 's and sync' : ' and sync'}`
-    : !hasRemoteUpdates && specDrift?.storedSpecMissing
-        ? 'Restore Spec File'
-        : 'Sync Collection';
+  const buttonLabel = hasBlockedAuth
+    ? `Blocked: ${blockedAuthEndpoints.length} endpoint${blockedAuthEndpoints.length === 1 ? '' : 's'} cannot be synced`
+    : unresolvedConflicts > 0
+      ? `Resolve ${unresolvedConflicts} conflict${unresolvedConflicts !== 1 ? 's and sync' : ' and sync'}`
+      : !hasRemoteUpdates && specDrift?.storedSpecMissing
+          ? 'Restore Spec File'
+          : 'Sync Collection';
 
   return (
     <div className="sync-review-page sync-mode">
@@ -246,6 +256,43 @@ const SyncReviewPage = ({
           </div>
         ) : (
           <div className="endpoints-review-sections">
+            {/* === Blocked: combined auth the single-auth model cannot express === */}
+            {hasBlockedAuth && (
+              <div className="review-group">
+                <EndpointChangeSection
+                  title="Blocked — Auth cannot be represented"
+                  type="blocked-auth"
+                  endpoints={blockedAuthEndpoints}
+                  defaultExpanded={true}
+                  expandableLayout
+                  subtitle="These endpoints require multiple auth schemes at once. Bruno requests support a single auth mode, so syncing them would silently weaken their security. Fix the spec or handle these endpoints manually."
+                  collectionUid={collectionUid}
+                  sectionKey="review-blocked-auth"
+                  renderItem={(endpoint, idx) => (
+                    <div
+                      key={endpoint.id || idx}
+                      className="endpoint-review-row blocked-auth-row"
+                      data-testid={`openapi-sync-blocked-auth-${endpoint.id}`}
+                    >
+                      <div className="review-row-header">
+                        <span className="blocked-auth-icon">
+                          <IconShieldLock size={14} />
+                        </span>
+                        <MethodBadge method={endpoint.method} />
+                        <span className="endpoint-path">{endpoint.path}</span>
+                        <StatusBadge status="danger" data-testid="openapi-sync-blocked-auth-badge">
+                          Blocked
+                        </StatusBadge>
+                      </div>
+                      <div className="blocked-auth-reason">
+                        {endpoint.reason || `Requires ${(endpoint.schemeNames || []).join(' + ')} at the same time`}
+                      </div>
+                    </div>
+                  )}
+                />
+              </div>
+            )}
+
             {/* === Updates from Spec === */}
             {decidableEndpoints.length > 0 && (
               <div className="review-group">
@@ -362,7 +409,7 @@ const SyncReviewPage = ({
           <div className="bar-actions">
             <Button
               onClick={totalChanges === 0 ? handleConfirmApply : () => setShowConfirmation(true)}
-              disabled={unresolvedConflicts > 0 || isSyncing || isReviewLoading}
+              disabled={hasBlockedAuth || unresolvedConflicts > 0 || isSyncing || isReviewLoading}
               loading={isSyncing}
               data-testid="openapi-sync-apply"
             >

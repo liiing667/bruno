@@ -96,6 +96,240 @@ const resolveSourceUrl = (collectionPath, sourceUrl) => {
   return path.resolve(collectionPath, sourceUrl);
 };
 
+/**
+ * A Bruno request carries a single auth mode, so an OpenAPI security
+ * requirement object that demands several schemes at once (an AND
+ * combination, e.g. `security: [{ bearerAuth: [], apiKeyAuth: [] }]`)
+ * cannot be expressed without silently dropping part of the requirement.
+ * Return the requirement's scheme names in that case; otherwise null.
+ */
+const combinedSecurityRequirement = (requirement) => {
+  if (!isPlainObject(requirement)) return null;
+  const schemeNames = Object.keys(requirement).filter((name) => name !== '');
+  return schemeNames.length > 1 ? schemeNames : null;
+};
+
+/**
+ * Resolve the security list that applies to an operation: the operation-level
+ * security when present, otherwise the spec-level (global) security. Returns
+ * an empty array for public operations (an explicit empty security list).
+ */
+const effectiveSecurityOf = (spec, pathKey, method) => {
+  const operation = spec?.paths?.[pathKey]?.[method?.toLowerCase()];
+  if (Array.isArray(operation?.security)) return operation.security;
+  return Array.isArray(spec?.security) ? spec.security : [];
+};
+
+/**
+ * Walk every operation of a spec and return the endpoints whose security
+ * cannot be represented as a single Bruno auth mode. Each entry carries the
+ * endpoint id used by the sync UI plus the scheme names of the requirement.
+ */
+const findCombinedAuthEndpoints = (spec) => {
+  const blocked = [];
+  if (!isPlainObject(spec) || !isPlainObject(spec.paths)) return blocked;
+  const httpMethods = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'];
+  for (const [pathKey, pathItem] of Object.entries(spec.paths)) {
+    if (!isPlainObject(pathItem)) continue;
+    for (const method of httpMethods) {
+      if (!isPlainObject(pathItem[method])) continue;
+      const requirements = effectiveSecurityOf(spec, pathKey, method);
+      for (const requirement of requirements) {
+        const schemeNames = combinedSecurityRequirement(requirement);
+        if (schemeNames) {
+          const normalizedPath = normalizeUrlPath(pathKey);
+          blocked.push({
+            id: `${method.toUpperCase()}:${normalizedPath}`,
+            method: method.toUpperCase(),
+            path: normalizedPath,
+            schemeNames,
+            reason: `Requires ${schemeNames.join(' + ')} at the same time, but a Bruno request supports a single auth mode`
+          });
+          break;
+        }
+      }
+    }
+  }
+  return blocked;
+};
+
+/**
+ * Release journal ------------------------------------------------------------
+ *
+ * A release binds three things to a single, revision-scoped id:
+ *   - the spec being published (content hash + stored file name)
+ *   - the endpoints derived from that spec (ids and their request files)
+ *   - the sync status (lastSyncDate + specHash written into bruno.json)
+ *
+ * Batch endpoint changes (restore / reset) record every target file up front
+ * as "pending" and only mark it "done" after a successful write. A crash or a
+ * write failure therefore leaves an idempotent plan: retrying rewrites the
+ * same content for every still-pending file and skips the ones already done,
+ * so a partial batch can never be reported as a whole success.
+ *
+ * The journal lives next to the stored spec in userData, outside the
+ * collection directory, so reopening the collection always resolves the same
+ * spec file, endpoints and status to the same release.
+ */
+const RELEASE_JOURNAL_BASENAME = 'release-journal.json';
+
+const getReleaseJournalPath = () => path.join(getSpecsDir(), RELEASE_JOURNAL_BASENAME);
+
+const loadReleaseJournal = () => {
+  const journalPath = getReleaseJournalPath();
+  try {
+    if (fs.existsSync(journalPath)) {
+      const parsed = JSON.parse(fs.readFileSync(journalPath, 'utf8'));
+      return isPlainObject(parsed) && isPlainObject(parsed.collections) ? parsed : { collections: {} };
+    }
+  } catch (err) {
+    console.warn('[OpenAPI Sync] Could not read the release journal, starting fresh:', err?.message);
+  }
+  return { collections: {} };
+};
+
+const saveReleaseJournal = (journal) => {
+  const specsDir = getSpecsDir();
+  fs.mkdirSync(specsDir, { recursive: true });
+  const journalPath = getReleaseJournalPath();
+  const tmpPath = journalPath + '.tmp';
+  fs.writeFileSync(tmpPath, JSON.stringify(journal, null, 2));
+  fs.renameSync(tmpPath, journalPath);
+};
+
+const updateCollectionRelease = (collectionPath, updater) => {
+  const journal = loadReleaseJournal();
+  const current = journal.collections[collectionPath] || null;
+  const next = updater(current);
+  if (next === null) {
+    delete journal.collections[collectionPath];
+  } else {
+    journal.collections[collectionPath] = next;
+  }
+  saveReleaseJournal(journal);
+  return next;
+};
+
+const getCollectionRelease = (collectionPath) => loadReleaseJournal().collections[collectionPath] || null;
+
+const createReleaseId = () => `rel_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
+
+/**
+ * Open (or reuse) a release for a spec. Reusing the same spec keeps an already
+ * published release stable across retries and reopens; a different spec starts
+ * a new release so stale endpoint plans can never target a new revision.
+ */
+const openReleaseForSpec = ({ collectionPath, spec, specFilename, sourceUrl }) => {
+  const specHash = generateSpecHash(spec);
+  return updateCollectionRelease(collectionPath, (current) => {
+    if (current && current.specHash === specHash) {
+      return { ...current, lastOpenedAt: new Date().toISOString() };
+    }
+    return {
+      releaseId: createReleaseId(),
+      specHash,
+      specFilename: specFilename || current?.specFilename || null,
+      sourceUrl: sourceUrl || current?.sourceUrl || null,
+      createdAt: new Date().toISOString(),
+      lastOpenedAt: new Date().toISOString(),
+      operations: current && current.specHash === specHash ? current.operations : {}
+    };
+  });
+};
+
+/**
+ * Record a batch plan. `entries` is a list of { key, endpoint, filePath } in
+ * deterministic order. Entries already done in a previous attempt stay done;
+ * new or previously failed entries start pending. The plan is replaced, not
+ * merged, so endpoints removed from the request don't linger in the journal.
+ */
+const planBatchOperation = (collectionPath, type, entries) => {
+  return updateCollectionRelease(collectionPath, (current) => {
+    const release = current || {
+      releaseId: createReleaseId(),
+      specHash: null,
+      specFilename: null,
+      sourceUrl: null,
+      createdAt: new Date().toISOString(),
+      operations: {}
+    };
+    const previous = release.operations?.[type] || { entries: [] };
+    const doneKeys = new Set(previous.entries.filter((entry) => entry.state === 'done').map((entry) => entry.key));
+    const now = new Date().toISOString();
+    const journalEntries = entries.map((entry) => ({
+      key: entry.key,
+      endpoint: entry.endpoint,
+      filePath: entry.filePath,
+      state: doneKeys.has(entry.key) ? 'done' : 'pending',
+      attempts: doneKeys.has(entry.key) ? (previous.entries.find((candidate) => candidate.key === entry.key)?.attempts || 1) : 0,
+      lastError: null,
+      updatedAt: now
+    }));
+    return {
+      ...release,
+      lastOpenedAt: now,
+      operations: {
+        ...(release.operations || {}),
+        [type]: { type, updatedAt: now, entries: journalEntries }
+      }
+    };
+  });
+};
+
+const markBatchEntry = (collectionPath, type, key, patch) => {
+  return updateCollectionRelease(collectionPath, (current) => {
+    const operation = current?.operations?.[type];
+    if (!operation) return current;
+    const now = new Date().toISOString();
+    const entries = operation.entries.map((entry) => {
+      if (entry.key !== key) return entry;
+      return {
+        ...entry,
+        ...patch,
+        attempts: (entry.attempts || 0) + (patch.state ? 1 : 0),
+        updatedAt: now
+      };
+    });
+    return {
+      ...current,
+      lastOpenedAt: now,
+      operations: { ...current.operations, [type]: { ...operation, entries, updatedAt: now } }
+    };
+  });
+};
+
+const clearBatchOperation = (collectionPath, type) => {
+  updateCollectionRelease(collectionPath, (current) => {
+    if (!current?.operations?.[type]) return current;
+    const operations = { ...current.operations };
+    delete operations[type];
+    return { ...current, operations };
+  });
+};
+
+/**
+ * Open the release for a freshly stored spec and stamp the same release id
+ * onto the bruno.json sync metadata. Keeps spec, endpoints and status in one
+ * revision across collection reopens. Returns the updated config entry.
+ */
+const stampReleaseOnConfig = (collectionPath, brunoConfig, spec, sourceUrl) => {
+  if (!spec || !brunoConfig.openapi?.[0]) return null;
+  const specMeta = loadSpecMetadata()[collectionPath]?.[0];
+  const release = openReleaseForSpec({
+    collectionPath,
+    spec,
+    specFilename: specMeta?.filename || null,
+    sourceUrl
+  });
+  brunoConfig.openapi[0] = {
+    ...brunoConfig.openapi[0],
+    lastSyncDate: new Date().toISOString(),
+    specHash: release.specHash,
+    releaseId: release.releaseId
+  };
+  return release;
+};
+
 const assertAllowedValue = (config, key, allowedValues) => {
   if (key in config && !allowedValues.includes(config[key])) {
     throw new Error(`${key} must be one of: ${allowedValues.join(', ')}`);
@@ -436,12 +670,21 @@ const saveSpecAndUpdateMetadata = async ({ collectionPath, specContent }) => {
 
   const specHash = generateSpecHash(parsedSpec);
   const lastSyncDate = new Date().toISOString();
+  // Bind the stored spec, its endpoints and the sync status written below to
+  // one release id, so reopening the collection can never mix two revisions.
+  const specMeta = loadSpecMetadata()[collectionPath]?.[0];
+  const release = openReleaseForSpec({
+    collectionPath,
+    spec: parsedSpec,
+    specFilename: specMeta?.filename || null,
+    sourceUrl
+  });
   if (brunoConfig.openapi?.[0]) {
-    brunoConfig.openapi[0] = { ...brunoConfig.openapi[0], lastSyncDate, specHash };
+    brunoConfig.openapi[0] = { ...brunoConfig.openapi[0], lastSyncDate, specHash, releaseId: release.releaseId };
   };
 
   await saveBrunoConfig(collectionPath, format, brunoConfig, collectionRoot);
-  return { lastSyncDate, specHash };
+  return { lastSyncDate, specHash, releaseId: release.releaseId };
 };
 
 /**
@@ -458,6 +701,7 @@ const cleanupSpecFilesForCollection = (collectionPath) => {
     delete meta[collectionPath];
     saveSpecMetadata(meta);
   }
+  updateCollectionRelease(collectionPath, () => null);
 };
 
 /**
@@ -1343,6 +1587,12 @@ const registerOpenAPISyncIpc = (mainWindow) => {
 
       const diff = compareSpecs(storedSpec, newSpec, conversionOptions);
 
+      // Endpoints whose security combines several schemes (AND requirements)
+      // cannot be mapped to a single Bruno auth mode. They are surfaced as
+      // blocked entries so a sync never silently downgrades their auth.
+      const blockedAuthEndpoints = findCombinedAuthEndpoints(newSpec);
+      const blockedAuthIds = new Set(blockedAuthEndpoints.map((entry) => entry.id));
+
       // Detect remote spec format and determine correct filename
       const remoteIsYaml = isYamlContent(newSpecContent);
       const correctSpecFilename = remoteIsYaml ? 'openapi.yaml' : 'openapi.json';
@@ -1364,6 +1614,11 @@ const registerOpenAPISyncIpc = (mainWindow) => {
 
       return {
         ...diff,
+        // Blocked endpoints are removed from the regular change lists: they
+        // must be reviewed explicitly and can never be applied as-is.
+        added: diff.added.filter((entry) => !blockedAuthIds.has(entry.id)),
+        modified: diff.modified.filter((entry) => !blockedAuthIds.has(entry.id)),
+        blockedAuthEndpoints,
         isValid: true,
         storedSpec,
         newSpec,
@@ -1557,10 +1812,23 @@ const registerOpenAPISyncIpc = (mainWindow) => {
         }
       }
 
+      // Combined-auth requirements can only be detected from the raw spec.
+      // They are reported as blocked entries and pulled out of the regular
+      // missing/modified lists so no batch change can apply a downgrade.
+      const blockedAuthEndpoints = compareSpec ? findCombinedAuthEndpoints(specToCompare) : [];
+      const blockedAuthIds = new Set(blockedAuthEndpoints.map((entry) => entry.id));
+      if (blockedAuthIds.size > 0) {
+        result.missing = result.missing.filter((entry) => !blockedAuthIds.has(entry.id));
+        result.modified = result.modified.filter((entry) => !blockedAuthIds.has(entry.id));
+        result.edited = result.edited.filter((entry) => !blockedAuthIds.has(entry.id));
+        result.inSync = result.inSync.filter((entry) => !blockedAuthIds.has(entry.id));
+      }
+
       return {
         error: null,
         noStoredSpec: false,
         ...result,
+        blockedAuthEndpoints,
         specEndpointCount: specItems.size,
         collectionEndpointCount: collectionEndpoints.length
       };
@@ -1692,6 +1960,27 @@ const registerOpenAPISyncIpc = (mainWindow) => {
       const { format, brunoConfig, collectionRoot } = loadBrunoConfig(collectionPath);
       const sourceUrl = brunoConfig?.openapi?.[0]?.sourceUrl;
 
+      // Never let a full-collection sync silently drop a combined auth
+      // requirement. Endpoints Bruno cannot represent with one auth mode are
+      // blocked explicitly instead of being converted to a weaker single mode.
+      if (mode !== 'spec-only' && diff?.newSpec) {
+        const blocked = findCombinedAuthEndpoints(diff.newSpec);
+        if (blocked.length > 0) {
+          const requestedIds = new Set([
+            ...(diff.added || []).map((entry) => entry.id),
+            ...(diff.modified || []).map((entry) => entry.id),
+            ...(driftedToReset || []).map((entry) => entry.id)
+          ]);
+          const hit = blocked.find((entry) => requestedIds.size === 0 || requestedIds.has(entry.id));
+          if (hit) {
+            const error = new Error(`Blocked to avoid an auth downgrade: ${hit.reason}. Update the spec or handle the endpoint manually; its auth requirement cannot be represented as a single Bruno auth mode.`);
+            error.code = 'COMBINED_AUTH_UNSUPPORTED';
+            error.blockedAuthEndpoints = blocked;
+            throw error;
+          }
+        }
+      }
+
       // Mode: spec-only - Just save the spec, don't touch collection
       if (mode === 'spec-only') {
         if (diff.newSpec && typeof diff.newSpec === 'object') {
@@ -1700,17 +1989,11 @@ const registerOpenAPISyncIpc = (mainWindow) => {
         }
 
         // Update sync metadata
-        if (brunoConfig.openapi?.[0]) {
-          brunoConfig.openapi[0] = {
-            ...brunoConfig.openapi[0],
-            lastSyncDate: new Date().toISOString(),
-            specHash: generateSpecHash(diff.newSpec)
-          };
-        }
+        const specOnlyRelease = stampReleaseOnConfig(collectionPath, brunoConfig, diff.newSpec, sourceUrl);
 
         await saveBrunoConfig(collectionPath, format, brunoConfig, collectionRoot);
 
-        return { success: true, mode: 'spec-only' };
+        return { success: true, mode: 'spec-only', releaseId: specOnlyRelease?.releaseId || null };
       }
 
       // Mode: reset - Save spec and reset all endpoints to spec (preserve tests/scripts)
@@ -1781,17 +2064,11 @@ const registerOpenAPISyncIpc = (mainWindow) => {
         await saveOpenApiSpecFile({ collectionPath, content: specContent, sourceUrl });
 
         // Update sync metadata
-        if (brunoConfig.openapi?.[0]) {
-          brunoConfig.openapi[0] = {
-            ...brunoConfig.openapi[0],
-            lastSyncDate: new Date().toISOString(),
-            specHash: generateSpecHash(diff.newSpec)
-          };
-        }
+        const resetRelease = stampReleaseOnConfig(collectionPath, brunoConfig, diff.newSpec, sourceUrl);
 
         await saveBrunoConfig(collectionPath, format, brunoConfig, collectionRoot);
 
-        return { success: true, mode: 'reset' };
+        return { success: true, mode: 'reset', releaseId: resetRelease?.releaseId || null };
       }
 
       // Mode: sync (default) — compute shared values once
@@ -1994,21 +2271,21 @@ const registerOpenAPISyncIpc = (mainWindow) => {
         await saveOpenApiSpecFile({ collectionPath, content: specContent, sourceUrl });
       }
 
-      if (brunoConfig.openapi?.[0]) {
-        const updated = {
+      let syncRelease = null;
+      if (diff.newSpec) {
+        // Stamp one release id across the stored spec and the sync status so a
+        // reopened collection resolves spec, endpoints and status together.
+        syncRelease = stampReleaseOnConfig(collectionPath, brunoConfig, diff.newSpec, sourceUrl);
+      } else if (brunoConfig.openapi?.[0]) {
+        brunoConfig.openapi[0] = {
           ...brunoConfig.openapi[0],
           lastSyncDate: new Date().toISOString()
         };
-        // Only update specHash when we have a valid newSpec, otherwise preserve existing hash
-        if (diff.newSpec) {
-          updated.specHash = generateSpecHash(diff.newSpec);
-        }
-        brunoConfig.openapi[0] = updated;
       }
 
       await saveBrunoConfig(collectionPath, format, brunoConfig, collectionRoot);
 
-      return { success: true };
+      return { success: true, releaseId: syncRelease?.releaseId || brunoConfig.openapi?.[0]?.releaseId || null };
     } catch (error) {
       console.error('Error applying OpenAPI sync:', error);
       throw error;
@@ -2127,6 +2404,10 @@ const registerOpenAPISyncIpc = (mainWindow) => {
       delete meta[collectionPath];
       saveSpecMetadata(meta);
 
+      // Drop the release journal for the collection so a later reconnect starts
+      // a fresh release instead of resuming an orphaned batch plan.
+      updateCollectionRelease(collectionPath, () => null);
+
       return { success: true };
     } catch (error) {
       console.error('Error removing OpenAPI sync config:', error);
@@ -2140,28 +2421,94 @@ const registerOpenAPISyncIpc = (mainWindow) => {
       const { format, brunoConfig } = loadBrunoConfig(collectionPath);
       const groupBy = brunoConfig?.openapi?.[0]?.groupBy || 'tags';
       const specCollection = loadStoredSpecCollection(collectionPath, brunoConfig);
+      const storedSpec = loadStoredSpecIfAny(collectionPath, brunoConfig);
 
-      let addedCount = 0;
-      for (const endpoint of endpoints) {
-        const result = findItemInCollection(specCollection.items, endpoint.method, endpoint.path);
-
-        if (result) {
-          const { item: specItem, folderName } = result;
-          let targetFolder = collectionPath;
-
-          // Use folder name from spec collection structure
-          if (folderName && groupBy === 'tags') {
-            targetFolder = await ensureTagFolder(collectionPath, folderName, format);
-          }
-
-          const requestContent = await stringifyRequestViaWorker(specItem, { format });
-          const filename = sanitizeName(getFilenameWithFormat(specItem, format));
-          await writeFileUnique(targetFolder, filename.replace(/\.(bru|yml)$/, ''), format, requestContent);
-          addedCount++;
+      // Refuse to restore endpoints whose auth requirement cannot be expressed.
+      const blocked = findCombinedAuthEndpoints(storedSpec);
+      if (blocked.length > 0) {
+        const blockedIds = new Set(blocked.map((entry) => entry.id));
+        const hit = endpoints.find((endpoint) => blockedIds.has(endpoint.id || `${endpoint.method}:${normalizeUrlPath(endpoint.path)}`));
+        if (hit) {
+          const detail = blocked.find((entry) => entry.id === (hit.id || `${hit.method}:${normalizeUrlPath(hit.path)}`));
+          const error = new Error(`Blocked to avoid an auth downgrade: ${detail?.reason || 'this endpoint requires multiple auth schemes at once'}. Resolve it manually before restoring the endpoint.`);
+          error.code = 'COMBINED_AUTH_UNSUPPORTED';
+          throw error;
         }
       }
 
-      return { success: true, addedCount };
+      // Build the batch plan first: every target file is resolved up front so a
+      // failed write is recorded and retried instead of being counted as done.
+      const planned = [];
+      for (const endpoint of endpoints) {
+        const result = findItemInCollection(specCollection.items, endpoint.method, endpoint.path);
+        if (!result) continue;
+        const { item: specItem, folderName } = result;
+        let targetFolder = collectionPath;
+
+        // Use folder name from spec collection structure
+        if (folderName && groupBy === 'tags') {
+          targetFolder = await ensureTagFolder(collectionPath, folderName, format);
+        }
+
+        const requestContent = await stringifyRequestViaWorker(specItem, { format });
+        const filename = sanitizeName(getFilenameWithFormat(specItem, format));
+        const key = endpoint.id || `${endpoint.method.toUpperCase()}:${normalizeUrlPath(endpoint.path)}`;
+        // The concrete file name is only known after writeFileUnique picks a
+        // non-colliding one, so the plan stores the folder + base name.
+        planned.push({ key, endpoint, targetFolder, baseName: filename.replace(/\.(bru|yml)$/, ''), requestContent });
+      }
+
+      const release = openReleaseForSpec({
+        collectionPath,
+        spec: storedSpec,
+        specFilename: getSpecEntryForUrl(collectionPath)?.filename || null,
+        sourceUrl: brunoConfig?.openapi?.[0]?.sourceUrl
+      });
+      if (planned.length === 0) {
+        return { success: true, addedCount: 0, releaseId: release.releaseId };
+      }
+      planBatchOperation(collectionPath, 'restore', planned.map((entry) => ({
+        key: entry.key,
+        endpoint: { id: entry.key, method: entry.endpoint.method, path: entry.endpoint.path },
+        filePath: path.relative(collectionPath, entry.targetFolder)
+      })));
+
+      let addedCount = 0;
+      const failures = [];
+      for (const entry of planned) {
+        const journalEntry = getCollectionRelease(collectionPath)?.operations?.restore?.entries?.find((candidate) => candidate.key === entry.key);
+        if (journalEntry?.state === 'done') {
+          addedCount++;
+          continue;
+        }
+        try {
+          // Idempotent on retry: if a previous attempt already created the
+          // file, reuse it instead of creating a suffixed duplicate.
+          const existing = findRequestFileOnDisk(collectionPath, entry.endpoint.method.toUpperCase(), normalizeUrlPath(entry.endpoint.path));
+          if (existing) {
+            await writeFile(existing.filePath, entry.requestContent);
+            markBatchEntry(collectionPath, 'restore', entry.key, { state: 'done', lastError: null, filePath: path.relative(collectionPath, existing.filePath) });
+          } else {
+            const { pathname: writtenPath } = await writeFileUnique(entry.targetFolder, entry.baseName, format, entry.requestContent);
+            markBatchEntry(collectionPath, 'restore', entry.key, { state: 'done', lastError: null, filePath: path.relative(collectionPath, writtenPath) });
+          }
+          addedCount++;
+        } catch (err) {
+          markBatchEntry(collectionPath, 'restore', entry.key, { state: 'failed', lastError: err.message });
+          failures.push({ key: entry.key, error: err.message });
+        }
+      }
+
+      if (failures.length > 0) {
+        const error = new Error(`Failed to restore ${failures.length} of ${planned.length} endpoint(s). The completed files are kept; retry to resume safely.`);
+        error.code = 'BATCH_PARTIAL_FAILURE';
+        error.failures = failures;
+        error.releaseId = release.releaseId;
+        throw error;
+      }
+
+      clearBatchOperation(collectionPath, 'restore');
+      return { success: true, addedCount, releaseId: release.releaseId };
     } catch (error) {
       console.error('Error adding missing endpoints:', error);
       throw error;
@@ -2173,39 +2520,132 @@ const registerOpenAPISyncIpc = (mainWindow) => {
     try {
       const { brunoConfig } = loadBrunoConfig(collectionPath);
       const specCollection = loadStoredSpecCollection(collectionPath, brunoConfig);
+      const storedSpec = loadStoredSpecIfAny(collectionPath, brunoConfig);
       const mergeOptionsOf = fullReset
         ? () => ({ fullReset: true })
-        : mergeOptionsFor(collectionPath, brunoConfig, loadStoredSpecIfAny(collectionPath, brunoConfig), {
+        : mergeOptionsFor(collectionPath, brunoConfig, storedSpec, {
             preserveValues: true,
             conversionOptions: specConversionOptions(brunoConfig, collectionPath),
             restoreSpecTypes: true
           });
 
-      let resetCount = 0;
-      for (const endpoint of endpoints) {
-        // Find the spec version of this endpoint
-        const specItem = findItemInCollection(specCollection.items, endpoint.method, endpoint.path)?.item;
-
-        if (specItem && endpoint.pathname) {
-          try {
-            const requestFile = readCollectionRequestFile(collectionPath, endpoint.pathname);
-            if (!requestFile) {
-              console.error(`[OpenAPI Sync] Path traversal blocked in reset-endpoints: ${endpoint.pathname}`);
-              continue;
-            }
-            const mergedRequest = mergeSpecIntoRequest(requestFile.request, specItem, mergeOptionsOf(endpoint.method, endpoint.path));
-            const requestContent = await stringifyRequestViaWorker(mergedRequest, { format: requestFile.format });
-            await writeFile(endpoint.pathname, requestContent);
-            resetCount++;
-          } catch (err) {
-            console.error(`[OpenAPI Sync] Error resetting endpoint ${endpoint.pathname}:`, err);
-          }
+      // Refuse to reset endpoints whose combined auth cannot be represented.
+      const blocked = findCombinedAuthEndpoints(storedSpec);
+      if (blocked.length > 0) {
+        const blockedIds = new Set(blocked.map((entry) => entry.id));
+        const hit = endpoints.find((endpoint) => blockedIds.has(endpoint.id || `${endpoint.method}:${normalizeUrlPath(endpoint.path)}`));
+        if (hit) {
+          const detail = blocked.find((entry) => entry.id === (hit.id || `${hit.method}:${normalizeUrlPath(hit.path)}`));
+          const error = new Error(`Blocked to avoid an auth downgrade: ${detail?.reason || 'this endpoint requires multiple auth schemes at once'}. Resolve it manually before resetting the endpoint.`);
+          error.code = 'COMBINED_AUTH_UNSUPPORTED';
+          throw error;
         }
       }
 
-      return { success: true, resetCount };
+      // Resolve every target file before writing anything so the batch plan is
+      // complete and retryable even when a later write fails.
+      const planned = [];
+      for (const endpoint of endpoints) {
+        const specItem = findItemInCollection(specCollection.items, endpoint.method, endpoint.path)?.item;
+        if (!specItem || !endpoint.pathname) continue;
+
+        const requestFile = readCollectionRequestFile(collectionPath, endpoint.pathname);
+        if (!requestFile) {
+          const error = new Error(`Cannot reset "${endpoint.pathname}": the request file is outside the collection or cannot be read`);
+          error.code = 'INVALID_REQUEST_FILE';
+          throw error;
+        }
+        const mergedRequest = mergeSpecIntoRequest(requestFile.request, specItem, mergeOptionsOf(endpoint.method, endpoint.path));
+        const requestContent = await stringifyRequestViaWorker(mergedRequest, { format: requestFile.format });
+        const key = endpoint.id || `${endpoint.method.toUpperCase()}:${normalizeUrlPath(endpoint.path)}`;
+        planned.push({ key, endpoint, pathname: endpoint.pathname, requestContent });
+      }
+
+      const release = openReleaseForSpec({
+        collectionPath,
+        spec: storedSpec,
+        specFilename: getSpecEntryForUrl(collectionPath)?.filename || null,
+        sourceUrl: brunoConfig?.openapi?.[0]?.sourceUrl
+      });
+      if (planned.length === 0) {
+        return { success: true, resetCount: 0, releaseId: release.releaseId };
+      }
+      planBatchOperation(collectionPath, fullReset ? 'revert-all' : 'reset', planned.map((entry) => ({
+        key: entry.key,
+        endpoint: { id: entry.key, method: entry.endpoint.method, path: entry.endpoint.path },
+        filePath: entry.pathname
+      })));
+
+      let resetCount = 0;
+      const failures = [];
+      for (const entry of planned) {
+        const journalEntry = getCollectionRelease(collectionPath)?.operations?.[fullReset ? 'revert-all' : 'reset']?.entries?.find((candidate) => candidate.key === entry.key);
+        if (journalEntry?.state === 'done') {
+          resetCount++;
+          continue;
+        }
+        try {
+          await writeFile(entry.pathname, entry.requestContent);
+          markBatchEntry(collectionPath, fullReset ? 'revert-all' : 'reset', entry.key, { state: 'done', lastError: null });
+          resetCount++;
+        } catch (err) {
+          markBatchEntry(collectionPath, fullReset ? 'revert-all' : 'reset', entry.key, { state: 'failed', lastError: err.message });
+          failures.push({ key: entry.key, error: err.message });
+        }
+      }
+
+      if (failures.length > 0) {
+        const error = new Error(`Failed to reset ${failures.length} of ${planned.length} endpoint(s). The completed files are kept; retry to resume safely.`);
+        error.code = 'BATCH_PARTIAL_FAILURE';
+        error.failures = failures;
+        error.releaseId = release.releaseId;
+        throw error;
+      }
+
+      clearBatchOperation(collectionPath, fullReset ? 'revert-all' : 'reset');
+      return { success: true, resetCount, releaseId: release.releaseId };
     } catch (error) {
       console.error('Error resetting endpoints to spec:', error);
+      throw error;
+    }
+  });
+
+  // Expose the release a collection is bound to, together with any unfinished
+  // batch operations, so the renderer can offer a safe retry after a reopen.
+  ipcMain.handle('renderer:get-openapi-sync-release', async (event, { collectionPath }) => {
+    try {
+      const release = getCollectionRelease(collectionPath);
+      if (!release) return { release: null, pendingOperations: [] };
+      const pendingOperations = Object.values(release.operations || {}).map((operation) => ({
+        type: operation.type,
+        updatedAt: operation.updatedAt,
+        total: operation.entries.length,
+        done: operation.entries.filter((entry) => entry.state === 'done').length,
+        pending: operation.entries.filter((entry) => entry.state === 'pending').length,
+        failed: operation.entries.filter((entry) => entry.state === 'failed').length,
+        entries: operation.entries
+      }));
+      let configReleaseId = null;
+      try {
+        const { brunoConfig } = loadBrunoConfig(collectionPath);
+        configReleaseId = brunoConfig?.openapi?.[0]?.releaseId || null;
+      } catch (err) {
+        // The config may be unreadable while a collection is being created.
+      }
+      return {
+        release: {
+          releaseId: release.releaseId,
+          specHash: release.specHash,
+          specFilename: release.specFilename,
+          sourceUrl: release.sourceUrl,
+          createdAt: release.createdAt,
+          lastOpenedAt: release.lastOpenedAt,
+          configReleaseId
+        },
+        pendingOperations
+      };
+    } catch (error) {
+      console.error('Error reading OpenAPI sync release:', error);
       throw error;
     }
   });
@@ -2254,6 +2694,16 @@ if (process.env.NODE_ENV === 'test') {
     changedNameAndDocs,
     nameAndDocsFromSpec,
     specConversionOptions,
-    ensureTagFolder
+    ensureTagFolder,
+    findCombinedAuthEndpoints,
+    combinedSecurityRequirement,
+    effectiveSecurityOf,
+    loadReleaseJournal,
+    saveReleaseJournal,
+    getCollectionRelease,
+    openReleaseForSpec,
+    planBatchOperation,
+    markBatchEntry,
+    clearBatchOperation
   };
 }

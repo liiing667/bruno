@@ -20,7 +20,13 @@ const useEndpointActions = (collection, collectionDrift, reloadDrift) => {
       await reloadDrift();
     } catch (err) {
       console.error(`Error: ${errorMsg}`, err);
-      toast.error(errorMsg);
+      // A partial batch failure keeps the completed files and leaves a
+      // retryable plan in the release journal; say so instead of implying the
+      // whole batch failed or succeeded.
+      const reason = err?.message || errorMsg;
+      const retryHint = err?.code === 'BATCH_PARTIAL_FAILURE' ? ' Retry to resume safely.' : '';
+      toast.error(`${errorMsg}: ${reason}${retryHint}`, { duration: 6000 });
+      await reloadDrift();
     }
   };
 

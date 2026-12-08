@@ -851,6 +851,30 @@ const StyledWrapper = styled.div`
     }
   }
 
+  .blocked-auth-row {
+    background: ${(props) => props.theme.colors.background?.subtle || props.theme.background.mantle};
+
+    .review-row-header {
+      cursor: default;
+
+      &:hover {
+        background: transparent;
+      }
+    }
+
+    .blocked-auth-icon {
+      display: inline-flex;
+      color: ${(props) => props.theme.colors.text.danger};
+    }
+
+    .blocked-auth-reason {
+      padding: 0 0.75rem 0.625rem 2.25rem;
+      color: ${(props) => props.theme.colors.text.danger};
+      font-size: ${(props) => props.theme.font.size.xs};
+      line-height: 1.4;
+    }
+  }
+
   .change-section {
     border: 1px solid ${(props) => props.theme.border.border1};
     border-radius: 8px;
@@ -885,6 +909,7 @@ const StyledWrapper = styled.div`
         &.type-conflict { background: ${(props) => props.theme.colors.text.danger}; }
         &.type-spec-modified { background: ${(props) => props.theme.colors.text.warning}; }
         &.type-collection-drift { background: ${(props) => props.theme.colors.text.warning}; }
+        &.type-blocked-auth { background: ${(props) => props.theme.colors.text.danger}; }
       }
 
       .section-title {

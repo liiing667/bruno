@@ -1058,6 +1058,39 @@ export const operationSchemeName = (security) => (Array.isArray(security) ? requ
 
 const isEmptyRequirement = (requirement) => isPlainObject(requirement) && Object.keys(requirement).length === 0;
 
+/**
+ * A Bruno request can carry a single auth mode, so an OpenAPI security
+ * requirement object that demands several schemes at once (an AND
+ * combination, e.g. `security: [{ bearerAuth: [], apiKeyAuth: [] }]`)
+ * cannot be represented without silently dropping part of the requirement.
+ * Return the requirement's scheme names in that case; otherwise return null.
+ * Empty requirements (`{}` = public operation) are not combinations.
+ */
+export const combinedSecurityRequirement = (requirement) => {
+  if (!isPlainObject(requirement)) return null;
+  const schemeNames = Object.keys(requirement).filter((name) => name !== '');
+  return schemeNames.length > 1 ? schemeNames : null;
+};
+
+/**
+ * Inspect an operation's resolved security list and return the first
+ * requirement Bruno cannot express as a single auth mode, together with its
+ * scheme names. Returns null when every requirement uses at most one scheme.
+ * The operation-level security falls back to the spec-level security.
+ */
+export const findUnsupportedCombinedSecurity = (operationSecurity, globalSecurity) => {
+  const requirements = Array.isArray(operationSecurity)
+    ? operationSecurity
+    : (Array.isArray(globalSecurity) ? globalSecurity : []);
+  for (const requirement of requirements) {
+    const schemeNames = combinedSecurityRequirement(requirement);
+    if (schemeNames) {
+      return { requirement, schemeNames };
+    }
+  }
+  return null;
+};
+
 export const optsOutOfAuth = (security, collectionAuthScheme) =>
   (Array.isArray(security) ? security.every(isEmptyRequirement) : Boolean(collectionAuthScheme?.promoted));
 

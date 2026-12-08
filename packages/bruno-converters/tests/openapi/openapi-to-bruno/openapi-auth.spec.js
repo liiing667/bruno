@@ -1,5 +1,6 @@
 import { describe, it, expect } from '@jest/globals';
 import openApiToBruno from '../../../src/openapi/openapi-to-bruno';
+import { combinedSecurityRequirement, findUnsupportedCombinedSecurity } from '../../../src/openapi/openapi-common';
 
 describe('openapi-to-bruno auth enhancements', () => {
   it('maps HTTP Digest scheme to digest auth on the request', () => {
@@ -139,5 +140,30 @@ servers:
 `;
     const { items: [req] } = openApiToBruno(spec);
     expect(req.request.auth.mode).toBe('none');
+  });
+
+  it('detects an AND combination of two security schemes without treating it as a single scheme', () => {
+    // The same requirement object that used to be reduced to its first scheme.
+    const requirement = { bearerAuth: [], apiKeyAuth: [] };
+    expect(combinedSecurityRequirement(requirement)).toEqual(['bearerAuth', 'apiKeyAuth']);
+
+    expect(findUnsupportedCombinedSecurity([requirement], [])).toEqual({
+      requirement,
+      schemeNames: ['bearerAuth', 'apiKeyAuth']
+    });
+  });
+
+  it('detects a combined requirement inherited from global security and respects empty overrides', () => {
+    const combined = [{ bearerAuth: [], apiKeyAuth: [] }];
+    expect(findUnsupportedCombinedSecurity(undefined, combined)?.schemeNames).toEqual(['bearerAuth', 'apiKeyAuth']);
+    // An explicit empty operation security means public: not a combination.
+    expect(findUnsupportedCombinedSecurity([], combined)).toBeNull();
+  });
+
+  it('does not flag OR alternatives, single schemes or empty requirements', () => {
+    expect(findUnsupportedCombinedSecurity([{ bearerAuth: [] }, { apiKeyAuth: [] }], [])).toBeNull();
+    expect(findUnsupportedCombinedSecurity([{ bearerAuth: [] }], [])).toBeNull();
+    expect(findUnsupportedCombinedSecurity([{}], [])).toBeNull();
+    expect(combinedSecurityRequirement({ bearerAuth: [] })).toBeNull();
   });
 });

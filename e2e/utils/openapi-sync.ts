@@ -26,6 +26,7 @@ export const expectSyncedWithSpec = (collectionDir: string, syncConfig: any, spe
     autoCheck: true,
     autoCheckInterval: 5,
     lastSyncDate: expect.any(String),
-    specHash: specHashOf(specFile)
+    specHash: specHashOf(specFile),
+    releaseId: expect.any(String)
   }]);
 };

@@ -9,6 +9,7 @@ export const buildOpenApiSyncLocators = (page: Page) => {
     has: page.locator('[data-testid^="spec-source-workspace-menu-"]')
   });
   const endpointRow = (endpointId: string) => page.getByTestId(`openapi-sync-endpoint-${endpointId}`);
+  const blockedAuthRow = (endpointId: string) => page.getByTestId(`openapi-sync-blocked-auth-${endpointId}`);
 
   return {
     sourceTab: (key: 'workspace' | 'url' | 'file') => page.getByTestId(`tab-${key}`),
@@ -27,6 +28,8 @@ export const buildOpenApiSyncLocators = (page: Page) => {
     specDetail: (name: 'request-naming' | 'auth-placement') => page.getByTestId(`openapi-sync-detail-${name}`),
     specStatusBanner: () => page.getByTestId('openapi-sync-spec-status'),
     endpointRow,
+    blockedAuthRow,
+    blockedAuthBadge: (endpointId: string) => blockedAuthRow(endpointId).getByTestId('openapi-sync-blocked-auth-badge'),
     endpointRowToggle: (endpointId: string) => endpointRow(endpointId).getByTestId('openapi-sync-endpoint-toggle'),
     endpointConflictBadge: (endpointId: string) => endpointRow(endpointId).getByTestId('openapi-sync-endpoint-conflict'),
     decisionButton: (endpointId: string, decision: 'keep' | 'accept') => endpointRow(endpointId).getByTestId(`openapi-sync-decision-${decision}`),
