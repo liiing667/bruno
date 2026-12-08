@@ -96,7 +96,7 @@ const prepareWsRequest = async (item, collection, environment, runtimeVariables,
 
   if (wsRequest.oauth2) {
     const requestCopy = cloneDeep(wsRequest);
-    const { oauth2: { grantType, tokenPlacement, tokenHeaderPrefix, tokenQueryKey, accessTokenUrl, refreshTokenUrl } = {}, collectionVariables, folderVariables, requestVariables } = requestCopy || {};
+    const { oauth2: { grantType, tokenPlacement, tokenHeaderPrefix, tokenQueryKey, tokenSource, accessTokenUrl, refreshTokenUrl } = {}, collectionVariables, folderVariables, requestVariables } = requestCopy || {};
 
     // Get cert/proxy configs for token and refresh URLs
     let certsAndProxyConfigForTokenUrl = certsAndProxyConfig;
@@ -151,102 +151,49 @@ const prepareWsRequest = async (item, collection, environment, runtimeVariables,
       });
     }
 
-    let credentials, credentialsId, oauth2Url, debugInfo;
+    const tokenFetchers = {
+      authorization_code: getOAuth2TokenUsingAuthorizationCode,
+      client_credentials: getOAuth2TokenUsingClientCredentials,
+      password: getOAuth2TokenUsingPasswordCredentials
+    };
+    const fetchToken = tokenFetchers[grantType];
 
-    switch (grantType) {
-      case 'authorization_code':
-        interpolateVars(requestCopy, envVars, runtimeVariables, processEnvVars);
-        ({
-          credentials,
-          url: oauth2Url,
-          credentialsId,
-          debugInfo
-        } = await getOAuth2TokenUsingAuthorizationCode({
-          request: requestCopy,
-          collectionUid: collection.uid,
-          certsAndProxyConfigForTokenUrl,
-          certsAndProxyConfigForRefreshUrl
-        }));
-        wsRequest.oauth2Credentials = {
-          credentials,
-          url: oauth2Url,
-          collectionUid: collection.uid,
-          credentialsId,
-          debugInfo,
-          folderUid: request.oauth2Credentials?.folderUid
-        };
+    if (fetchToken) {
+      interpolateVars(requestCopy, envVars, runtimeVariables, processEnvVars);
+      const {
+        credentials,
+        url: oauth2Url,
+        credentialsId,
+        debugInfo
+      } = await fetchToken({
+        request: requestCopy,
+        collectionUid: collection.uid,
+        certsAndProxyConfigForTokenUrl,
+        certsAndProxyConfigForRefreshUrl
+      });
+      // The credentials resolved here are the authentication context for this
+      // connection - the handshake below must use exactly these
+      wsRequest.oauth2Credentials = {
+        credentials,
+        url: oauth2Url,
+        collectionUid: collection.uid,
+        credentialsId,
+        debugInfo,
+        folderUid: request.oauth2Credentials?.folderUid
+      };
+      const tokenValue = tokenSource === 'id_token' ? credentials?.id_token : credentials?.access_token;
+      if (tokenValue) {
         if (tokenPlacement == 'header') {
-          wsRequest.headers['Authorization'] = `${tokenHeaderPrefix} ${credentials?.access_token}`;
+          wsRequest.headers['Authorization'] = `${tokenHeaderPrefix} ${tokenValue}`.trim();
         } else {
-          try {
-            const url = new URL(request.url);
-            url?.searchParams?.set(tokenQueryKey, credentials?.access_token);
-            request.url = url?.toString();
-          } catch (error) {}
+          // Defer to after URL interpolation; the token must be applied to the
+          // prepared request URL (wsRequest.url), never to the editing model
+          wsRequest.oauth2TokenForQueryParams = {
+            key: tokenQueryKey,
+            value: tokenValue
+          };
         }
-        break;
-      case 'client_credentials':
-        interpolateVars(requestCopy, envVars, runtimeVariables, processEnvVars);
-        ({
-          credentials,
-          url: oauth2Url,
-          credentialsId,
-          debugInfo
-        } = await getOAuth2TokenUsingClientCredentials({
-          request: requestCopy,
-          collectionUid: collection.uid,
-          certsAndProxyConfigForTokenUrl,
-          certsAndProxyConfigForRefreshUrl
-        }));
-        wsRequest.oauth2Credentials = {
-          credentials,
-          url: oauth2Url,
-          collectionUid: collection.uid,
-          credentialsId,
-          debugInfo,
-          folderUid: request.oauth2Credentials?.folderUid
-        };
-        if (tokenPlacement == 'header') {
-          wsRequest.headers['Authorization'] = `${tokenHeaderPrefix} ${credentials?.access_token}`;
-        } else {
-          try {
-            const url = new URL(request.url);
-            url?.searchParams?.set(tokenQueryKey, credentials?.access_token);
-            request.url = url?.toString();
-          } catch (error) {}
-        }
-        break;
-      case 'password':
-        interpolateVars(requestCopy, envVars, runtimeVariables, processEnvVars);
-        ({
-          credentials,
-          url: oauth2Url,
-          credentialsId,
-          debugInfo
-        } = await getOAuth2TokenUsingPasswordCredentials({
-          request: requestCopy,
-          collectionUid: collection.uid,
-          certsAndProxyConfigForTokenUrl,
-          certsAndProxyConfigForRefreshUrl
-        }));
-        wsRequest.oauth2Credentials = {
-          credentials,
-          url: oauth2Url,
-          collectionUid: collection.uid,
-          credentialsId,
-          debugInfo,
-          folderUid: request.oauth2Credentials?.folderUid
-        };
-        if (tokenPlacement == 'header') {
-          wsRequest.headers['Authorization'] = `${tokenHeaderPrefix} ${credentials?.access_token}`;
-        } else {
-          try {
-            const url = new URL(request.url);
-            url?.searchParams?.set(tokenQueryKey, credentials?.access_token);
-            request.url = url?.toString();
-          } catch (error) {}
-        }
-        break;
+      }
     }
   }
 
@@ -279,6 +226,27 @@ const prepareWsRequest = async (item, collection, environment, runtimeVariables,
   delete wsRequest.apiKeyAuthValueForQueryParams;
 
   interpolateVars(wsRequest, envVars, runtimeVariables, processEnvVars);
+
+  // Add the OAuth2 token to the handshake URL when the token placement is query params.
+  // This runs after interpolation so it applies to the final connection URL and
+  // never mutates the request model being edited.
+  if (wsRequest.oauth2TokenForQueryParams) {
+    try {
+      const urlObj = new URL(wsRequest.url);
+      const key = interpolateString(wsRequest.oauth2TokenForQueryParams.key, {
+        globalEnvironmentVariables: request.globalEnvironmentVariables,
+        envVars,
+        runtimeVariables,
+        promptVariables,
+        processEnvVars
+      });
+      urlObj.searchParams.set(key || 'access_token', wsRequest.oauth2TokenForQueryParams.value);
+      wsRequest.url = urlObj.toString();
+    } catch (error) {
+      console.error('Error adding OAuth2 token to WebSocket URL:', error);
+    }
+    delete wsRequest.oauth2TokenForQueryParams;
+  }
 
   return wsRequest;
 };

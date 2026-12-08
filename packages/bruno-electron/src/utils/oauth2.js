@@ -38,15 +38,48 @@ const getStoredOauth2Credentials = ({ collectionUid, url, credentialsId }) => {
   }
 };
 
+/**
+ * In-flight OAuth2 credential requests (token fetch / token refresh) keyed by
+ * collection + token url + credentials id. When several connections (HTTP or
+ * WebSocket) need the same credentials at the same time, they share a single
+ * authorization/refresh instead of triggering duplicate ones. Entries are
+ * removed as soon as the request settles, so a failed authorization can be
+ * retried by a later connection.
+ */
+const inFlightCredentialRequests = new Map();
+
+const getCredentialRequestKey = ({ collectionUid, url, credentialsId }) => {
+  return [collectionUid, url, credentialsId].join('::');
+};
+
+const runSharedCredentialRequest = (key, executor) => {
+  const pendingRequest = inFlightCredentialRequests.get(key);
+  if (pendingRequest) {
+    return pendingRequest;
+  }
+  const promise = Promise.resolve()
+    .then(executor)
+    .finally(() => {
+      if (inFlightCredentialRequests.get(key) === promise) {
+        inFlightCredentialRequests.delete(key);
+      }
+    });
+  inFlightCredentialRequests.set(key, promise);
+  return promise;
+};
+
 const isTokenExpired = (credentials) => {
   if (!credentials?.access_token) {
     return true;
   }
-  if (!credentials?.expires_in || !credentials.created_at) {
+  const expiresIn = credentials?.expires_in;
+  // Note: an expires_in of 0 means the token expires immediately, so only
+  // treat missing/non-numeric values as "no expiry information"
+  if (expiresIn === undefined || expiresIn === null || Number.isNaN(Number(expiresIn)) || !credentials.created_at) {
     return false;
   }
-  const expiryTime = credentials.created_at + credentials.expires_in * 1000;
-  return Date.now() > expiryTime;
+  const expiryTime = credentials.created_at + Number(expiresIn) * 1000;
+  return Date.now() >= expiryTime;
 };
 
 const safeParseJSONBuffer = (data) => {
@@ -207,18 +240,18 @@ const getOAuth2TokenUsingAuthorizationCode = async ({ request, collectionUid, fo
         // Token is expired
         if (autoRefreshToken && storedCredentials.refresh_token) {
           // Try to refresh token
-          try {
-            const refreshedCredentialsData = await refreshOauth2Token({ requestCopy, collectionUid, certsAndProxyConfig: certsAndProxyConfigForRefreshUrl });
-            return { collectionUid, url, credentials: refreshedCredentialsData.credentials, credentialsId };
-          } catch (error) {
-            // Refresh failed
-            clearOauth2Credentials({ collectionUid, url, credentialsId });
-            if (autoFetchToken) {
-              // Proceed to fetch new token
-            } else {
-              // Proceed with expired token
-              return { collectionUid, url, credentials: storedCredentials, credentialsId };
-            }
+          const refreshedCredentialsData = await refreshOauth2Token({ requestCopy, collectionUid, certsAndProxyConfig: certsAndProxyConfigForRefreshUrl });
+          if (refreshedCredentialsData?.credentials) {
+            return { collectionUid, url, credentials: refreshedCredentialsData.credentials, credentialsId, debugInfo: refreshedCredentialsData.debugInfo };
+          }
+          // Refresh failed - clear the stale credentials so the failure stays
+          // recoverable, then fall back to fetching a new token when allowed
+          clearOauth2Credentials({ collectionUid, url, credentialsId });
+          if (autoFetchToken) {
+            // Proceed to fetch new token
+          } else {
+            // Proceed with expired token
+            return { collectionUid, url, credentials: storedCredentials, credentialsId };
           }
         } else if (autoRefreshToken && !storedCredentials.refresh_token) {
           // Cannot refresh; try autoFetchToken
@@ -248,58 +281,61 @@ const getOAuth2TokenUsingAuthorizationCode = async ({ request, collectionUid, fo
     }
   }
 
-  // Fetch new token process
-  let { authorizationCode, debugInfo } = await getOAuth2AuthorizationCode(requestCopy, codeChallenge, collectionUid);
+  // Fetch new token process - concurrent connections sharing these credentials
+  // await the same authorization instead of each starting their own
+  return runSharedCredentialRequest(getCredentialRequestKey({ collectionUid, url, credentialsId }), async () => {
+    let { authorizationCode, debugInfo } = await getOAuth2AuthorizationCode(requestCopy, codeChallenge, collectionUid);
 
-  let axiosRequestConfig = {};
-  axiosRequestConfig.method = 'POST';
-  axiosRequestConfig.headers = {
-    'content-type': 'application/x-www-form-urlencoded',
-    'Accept': 'application/json'
-  };
-  if (credentialsPlacement === 'basic_auth_header') {
-    const secret = clientSecret ?? '';
-    axiosRequestConfig.headers['Authorization'] = `Basic ${Buffer.from(`${clientId}:${secret}`).toString('base64')}`;
-  }
-
-  const data = {
-    grant_type: 'authorization_code',
-    code: authorizationCode,
-    redirect_uri: effectiveCallbackUrl
-  };
-  if (credentialsPlacement !== 'basic_auth_header') {
-    data.client_id = clientId;
-  }
-  if (clientSecret && clientSecret.trim() !== '' && credentialsPlacement !== 'basic_auth_header') {
-    data.client_secret = clientSecret;
-  }
-  if (pkce) {
-    data['code_verifier'] = codeVerifier;
-  }
-
-  axiosRequestConfig.url = url;
-  axiosRequestConfig.responseType = 'arraybuffer';
-  // Apply additional parameters to token request
-  if (additionalParameters?.token?.length) {
-    applyAdditionalParameters(axiosRequestConfig, data, additionalParameters.token);
-  }
-  axiosRequestConfig.data = qs.stringify(data);
-  try {
-    const { credentials, requestDetails } = await getCredentialsFromTokenUrl({ requestConfig: axiosRequestConfig, certsAndProxyConfig: certsAndProxyConfigForTokenUrl });
-
-    // Ensure debugInfo.data is initialized
-    if (!debugInfo) {
-      debugInfo = { data: [] };
-    } else if (!debugInfo.data) {
-      debugInfo.data = [];
+    let axiosRequestConfig = {};
+    axiosRequestConfig.method = 'POST';
+    axiosRequestConfig.headers = {
+      'content-type': 'application/x-www-form-urlencoded',
+      'Accept': 'application/json'
+    };
+    if (credentialsPlacement === 'basic_auth_header') {
+      const secret = clientSecret ?? '';
+      axiosRequestConfig.headers['Authorization'] = `Basic ${Buffer.from(`${clientId}:${secret}`).toString('base64')}`;
     }
 
-    debugInfo.data.push(requestDetails);
-    credentials && persistOauth2Credentials({ collectionUid, url, credentials, credentialsId });
-    return { collectionUid, url, credentials, credentialsId, debugInfo };
-  } catch (error) {
-    return Promise.reject(error);
-  }
+    const data = {
+      grant_type: 'authorization_code',
+      code: authorizationCode,
+      redirect_uri: effectiveCallbackUrl
+    };
+    if (credentialsPlacement !== 'basic_auth_header') {
+      data.client_id = clientId;
+    }
+    if (clientSecret && clientSecret.trim() !== '' && credentialsPlacement !== 'basic_auth_header') {
+      data.client_secret = clientSecret;
+    }
+    if (pkce) {
+      data['code_verifier'] = codeVerifier;
+    }
+
+    axiosRequestConfig.url = url;
+    axiosRequestConfig.responseType = 'arraybuffer';
+    // Apply additional parameters to token request
+    if (additionalParameters?.token?.length) {
+      applyAdditionalParameters(axiosRequestConfig, data, additionalParameters.token);
+    }
+    axiosRequestConfig.data = qs.stringify(data);
+    try {
+      const { credentials, requestDetails } = await getCredentialsFromTokenUrl({ requestConfig: axiosRequestConfig, certsAndProxyConfig: certsAndProxyConfigForTokenUrl });
+
+      // Ensure debugInfo.data is initialized
+      if (!debugInfo) {
+        debugInfo = { data: [] };
+      } else if (!debugInfo.data) {
+        debugInfo.data = [];
+      }
+
+      debugInfo.data.push(requestDetails);
+      credentials && persistOauth2Credentials({ collectionUid, url, credentials, credentialsId });
+      return { collectionUid, url, credentials, credentialsId, debugInfo };
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  });
 };
 
 const getOAuth2AuthorizationCode = (request, codeChallenge, collectionUid) => {
@@ -421,17 +457,18 @@ const getOAuth2TokenUsingClientCredentials = async ({ request, collectionUid, fo
         // Token is expired
         if (autoRefreshToken && storedCredentials.refresh_token) {
           // Try to refresh token
-          try {
-            const refreshedCredentialsData = await refreshOauth2Token({ requestCopy, collectionUid, certsAndProxyConfig: certsAndProxyConfigForRefreshUrl });
-            return { collectionUid, url, credentials: refreshedCredentialsData.credentials, credentialsId };
-          } catch (error) {
-            clearOauth2Credentials({ collectionUid, url, credentialsId });
-            if (autoFetchToken) {
-              // Proceed to fetch new token
-            } else {
-              // Proceed with expired token
-              return { collectionUid, url, credentials: storedCredentials, credentialsId };
-            }
+          const refreshedCredentialsData = await refreshOauth2Token({ requestCopy, collectionUid, certsAndProxyConfig: certsAndProxyConfigForRefreshUrl });
+          if (refreshedCredentialsData?.credentials) {
+            return { collectionUid, url, credentials: refreshedCredentialsData.credentials, credentialsId, debugInfo: refreshedCredentialsData.debugInfo };
+          }
+          // Refresh failed - clear the stale credentials so the failure stays
+          // recoverable, then fall back to fetching a new token when allowed
+          clearOauth2Credentials({ collectionUid, url, credentialsId });
+          if (autoFetchToken) {
+            // Proceed to fetch new token
+          } else {
+            // Proceed with expired token
+            return { collectionUid, url, credentials: storedCredentials, credentialsId };
           }
         } else if (autoRefreshToken && !storedCredentials.refresh_token) {
           if (autoFetchToken) {
@@ -460,40 +497,43 @@ const getOAuth2TokenUsingClientCredentials = async ({ request, collectionUid, fo
     }
   }
 
-  // Fetch new token process
-  let axiosRequestConfig = {};
-  axiosRequestConfig.method = 'POST';
-  axiosRequestConfig.headers = {
-    'content-type': 'application/x-www-form-urlencoded',
-    'Accept': 'application/json'
-  };
-  if (credentialsPlacement === 'basic_auth_header') {
-    const secret = clientSecret ?? '';
-    axiosRequestConfig.headers['Authorization'] = `Basic ${Buffer.from(`${clientId}:${secret}`).toString('base64')}`;
-  }
-  const data = {
-    grant_type: 'client_credentials'
-  };
-  if (credentialsPlacement !== 'basic_auth_header') {
-    data.client_id = clientId;
-  }
-  if (clientSecret && clientSecret.trim() !== '' && credentialsPlacement !== 'basic_auth_header') {
-    data.client_secret = clientSecret;
-  }
-  if (scope && scope.trim() !== '') {
-    data.scope = scope;
-  }
-  axiosRequestConfig.url = url;
-  axiosRequestConfig.responseType = 'arraybuffer';
-  if (additionalParameters?.token?.length) {
-    applyAdditionalParameters(axiosRequestConfig, data, additionalParameters.token);
-  }
-  axiosRequestConfig.data = qs.stringify(data);
-  let debugInfo = { data: [] };
-  const { credentials, requestDetails } = await getCredentialsFromTokenUrl({ requestConfig: axiosRequestConfig, certsAndProxyConfig: certsAndProxyConfigForTokenUrl });
-  debugInfo.data.push(requestDetails);
-  credentials && persistOauth2Credentials({ collectionUid, url, credentials, credentialsId });
-  return { collectionUid, url, credentials, credentialsId, debugInfo };
+  // Fetch new token process - concurrent connections sharing these credentials
+  // await the same token request instead of each starting their own
+  return runSharedCredentialRequest(getCredentialRequestKey({ collectionUid, url, credentialsId }), async () => {
+    let axiosRequestConfig = {};
+    axiosRequestConfig.method = 'POST';
+    axiosRequestConfig.headers = {
+      'content-type': 'application/x-www-form-urlencoded',
+      'Accept': 'application/json'
+    };
+    if (credentialsPlacement === 'basic_auth_header') {
+      const secret = clientSecret ?? '';
+      axiosRequestConfig.headers['Authorization'] = `Basic ${Buffer.from(`${clientId}:${secret}`).toString('base64')}`;
+    }
+    const data = {
+      grant_type: 'client_credentials'
+    };
+    if (credentialsPlacement !== 'basic_auth_header') {
+      data.client_id = clientId;
+    }
+    if (clientSecret && clientSecret.trim() !== '' && credentialsPlacement !== 'basic_auth_header') {
+      data.client_secret = clientSecret;
+    }
+    if (scope && scope.trim() !== '') {
+      data.scope = scope;
+    }
+    axiosRequestConfig.url = url;
+    axiosRequestConfig.responseType = 'arraybuffer';
+    if (additionalParameters?.token?.length) {
+      applyAdditionalParameters(axiosRequestConfig, data, additionalParameters.token);
+    }
+    axiosRequestConfig.data = qs.stringify(data);
+    let debugInfo = { data: [] };
+    const { credentials, requestDetails } = await getCredentialsFromTokenUrl({ requestConfig: axiosRequestConfig, certsAndProxyConfig: certsAndProxyConfigForTokenUrl });
+    debugInfo.data.push(requestDetails);
+    credentials && persistOauth2Credentials({ collectionUid, url, credentials, credentialsId });
+    return { collectionUid, url, credentials, credentialsId, debugInfo };
+  });
 };
 
 // PASSWORD CREDENTIALS
@@ -564,17 +604,18 @@ const getOAuth2TokenUsingPasswordCredentials = async ({ request, collectionUid, 
         // Token is expired
         if (autoRefreshToken && storedCredentials.refresh_token) {
           // Try to refresh token
-          try {
-            const refreshedCredentialsData = await refreshOauth2Token({ requestCopy, collectionUid, certsAndProxyConfig: certsAndProxyConfigForRefreshUrl });
-            return { collectionUid, url, credentials: refreshedCredentialsData.credentials, credentialsId };
-          } catch (error) {
-            clearOauth2Credentials({ collectionUid, url, credentialsId });
-            if (autoFetchToken) {
-              // Proceed to fetch new token
-            } else {
-              // Proceed with expired token
-              return { collectionUid, url, credentials: storedCredentials, credentialsId };
-            }
+          const refreshedCredentialsData = await refreshOauth2Token({ requestCopy, collectionUid, certsAndProxyConfig: certsAndProxyConfigForRefreshUrl });
+          if (refreshedCredentialsData?.credentials) {
+            return { collectionUid, url, credentials: refreshedCredentialsData.credentials, credentialsId, debugInfo: refreshedCredentialsData.debugInfo };
+          }
+          // Refresh failed - clear the stale credentials so the failure stays
+          // recoverable, then fall back to fetching a new token when allowed
+          clearOauth2Credentials({ collectionUid, url, credentialsId });
+          if (autoFetchToken) {
+            // Proceed to fetch new token
+          } else {
+            // Proceed with expired token
+            return { collectionUid, url, credentials: storedCredentials, credentialsId };
           }
         } else if (autoRefreshToken && !storedCredentials.refresh_token) {
           // Cannot refresh; try autoFetchToken
@@ -604,58 +645,73 @@ const getOAuth2TokenUsingPasswordCredentials = async ({ request, collectionUid, 
     }
   }
 
-  // Fetch new token process
-  let axiosRequestConfig = {};
-  axiosRequestConfig.method = 'POST';
-  axiosRequestConfig.headers = {
-    'content-type': 'application/x-www-form-urlencoded',
-    'Accept': 'application/json'
-  };
-  if (credentialsPlacement === 'basic_auth_header') {
-    const secret = clientSecret ?? '';
-    axiosRequestConfig.headers['Authorization'] = `Basic ${Buffer.from(`${clientId}:${secret}`).toString('base64')}`;
-  }
-  const data = {
-    grant_type: 'password',
-    username,
-    password
-  };
-  if (credentialsPlacement !== 'basic_auth_header') {
-    data.client_id = clientId;
-  }
-  if (clientSecret && clientSecret.trim() !== '' && credentialsPlacement !== 'basic_auth_header') {
-    data.client_secret = clientSecret;
-  }
-  if (scope && scope.trim() !== '') {
-    data.scope = scope;
-  }
-  axiosRequestConfig.url = url;
-  axiosRequestConfig.responseType = 'arraybuffer';
-  if (additionalParameters?.token?.length) {
-    applyAdditionalParameters(axiosRequestConfig, data, additionalParameters.token);
-  }
-  axiosRequestConfig.data = qs.stringify(data);
-  let debugInfo = { data: [] };
-  const { credentials, requestDetails } = await getCredentialsFromTokenUrl({ requestConfig: axiosRequestConfig, certsAndProxyConfig: certsAndProxyConfigForTokenUrl });
-  debugInfo.data.push(requestDetails);
-  credentials && persistOauth2Credentials({ collectionUid, url, credentials, credentialsId });
-  return { collectionUid, url, credentials, credentialsId, debugInfo };
+  // Fetch new token process - concurrent connections sharing these credentials
+  // await the same token request instead of each starting their own
+  return runSharedCredentialRequest(getCredentialRequestKey({ collectionUid, url, credentialsId }), async () => {
+    let axiosRequestConfig = {};
+    axiosRequestConfig.method = 'POST';
+    axiosRequestConfig.headers = {
+      'content-type': 'application/x-www-form-urlencoded',
+      'Accept': 'application/json'
+    };
+    if (credentialsPlacement === 'basic_auth_header') {
+      const secret = clientSecret ?? '';
+      axiosRequestConfig.headers['Authorization'] = `Basic ${Buffer.from(`${clientId}:${secret}`).toString('base64')}`;
+    }
+    const data = {
+      grant_type: 'password',
+      username,
+      password
+    };
+    if (credentialsPlacement !== 'basic_auth_header') {
+      data.client_id = clientId;
+    }
+    if (clientSecret && clientSecret.trim() !== '' && credentialsPlacement !== 'basic_auth_header') {
+      data.client_secret = clientSecret;
+    }
+    if (scope && scope.trim() !== '') {
+      data.scope = scope;
+    }
+    axiosRequestConfig.url = url;
+    axiosRequestConfig.responseType = 'arraybuffer';
+    if (additionalParameters?.token?.length) {
+      applyAdditionalParameters(axiosRequestConfig, data, additionalParameters.token);
+    }
+    axiosRequestConfig.data = qs.stringify(data);
+    let debugInfo = { data: [] };
+    const { credentials, requestDetails } = await getCredentialsFromTokenUrl({ requestConfig: axiosRequestConfig, certsAndProxyConfig: certsAndProxyConfigForTokenUrl });
+    debugInfo.data.push(requestDetails);
+    credentials && persistOauth2Credentials({ collectionUid, url, credentials, credentialsId });
+    return { collectionUid, url, credentials, credentialsId, debugInfo };
+  });
 };
 
 const refreshOauth2Token = async ({ requestCopy, collectionUid, certsAndProxyConfig }) => {
   const oAuth = get(requestCopy, 'oauth2', {});
+  const { credentialsId } = oAuth;
+  const url = oAuth.refreshTokenUrl ? oAuth.refreshTokenUrl : oAuth.accessTokenUrl;
+
+  // Concurrent connections sharing these credentials await the same refresh
+  // instead of each firing their own refresh request
+  return runSharedCredentialRequest(getCredentialRequestKey({ collectionUid, url, credentialsId }), async () => {
+    return performOauth2TokenRefresh({ requestCopy, collectionUid, certsAndProxyConfig });
+  });
+};
+
+const performOauth2TokenRefresh = async ({ requestCopy, collectionUid, certsAndProxyConfig }) => {
+  const oAuth = get(requestCopy, 'oauth2', {});
   const { clientId, clientSecret, credentialsId, credentialsPlacement, additionalParameters } = oAuth;
   const url = oAuth.refreshTokenUrl ? oAuth.refreshTokenUrl : oAuth.accessTokenUrl;
 
-  const credentials = getStoredOauth2Credentials({ collectionUid, url, credentialsId });
-  if (!credentials?.refresh_token) {
+  const storedCredentials = getStoredOauth2Credentials({ collectionUid, url, credentialsId });
+  if (!storedCredentials?.refresh_token) {
     clearOauth2Credentials({ collectionUid, url, credentialsId });
     // Proceed without token
     return { collectionUid, url, credentials: null, credentialsId };
   } else {
     const data = {
       grant_type: 'refresh_token',
-      refresh_token: credentials.refresh_token
+      refresh_token: storedCredentials.refresh_token
     };
     if (credentialsPlacement !== 'basic_auth_header') {
       data.client_id = clientId;
@@ -686,6 +742,13 @@ const refreshOauth2Token = async ({ requestCopy, collectionUid, certsAndProxyCon
       if (!credentials || credentials?.error) {
         clearOauth2Credentials({ collectionUid, url, credentialsId });
         return { collectionUid, url, credentials: null, credentialsId, debugInfo };
+      }
+      // Guard against a stale response flowing back over newer credentials:
+      // if the stored refresh token changed while this request was in flight,
+      // another refresh already produced newer credentials - keep those instead
+      const latestStoredCredentials = getStoredOauth2Credentials({ collectionUid, url, credentialsId });
+      if (latestStoredCredentials?.refresh_token && latestStoredCredentials.refresh_token !== storedCredentials.refresh_token) {
+        return { collectionUid, url, credentials: latestStoredCredentials, credentialsId, debugInfo };
       }
       credentials && persistOauth2Credentials({ collectionUid, url, credentials, credentialsId });
       return { collectionUid, url, credentials, credentialsId, debugInfo };
@@ -958,6 +1021,7 @@ module.exports = {
   clearOauth2Credentials,
   clearOauth2CredentialsByCredentialsId,
   getStoredOauth2Credentials,
+  isTokenExpired,
   getOAuth2TokenUsingAuthorizationCode,
   getOAuth2TokenUsingClientCredentials,
   getOAuth2TokenUsingPasswordCredentials,
