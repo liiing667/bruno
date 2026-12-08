@@ -1,14 +1,15 @@
 import React, { useState } from 'react';
-import { IconArrowUpRight } from '@tabler/icons';
+import { IconArrowUpRight, IconInfoCircle } from '@tabler/icons';
 import { valueToString } from '@usebruno/common/utils';
 import SecretEyeButton from 'components/MultiLineEditor/SecretEyeButton';
 import { useEnvironmentSelection } from 'hooks/useEnvironmentSelection';
 import { EnabledCell, NameCell, ValueCell, DescriptionCell, SourceCell } from './StyledWrapper';
+import { formatSourceResolutionSummary } from 'utils/environmentSourceResolution';
 
 const MASK_CHARACTER = '*';
 const maskValue = (value) => value.replace(/[^\n]/g, MASK_CHARACTER);
 
-const InheritedVariableRow = ({ variable, columnWidths, sensitiveWarning = null }) => {
+const InheritedVariableRow = ({ variable, columnWidths, sensitiveWarning = null, sourceResolution = null }) => {
   const [masked, setMasked] = useState(true);
   const { environments, onSelect } = useEnvironmentSelection();
   const value = valueToString(variable.value, 2);
@@ -27,7 +28,20 @@ const InheritedVariableRow = ({ variable, columnWidths, sensitiveWarning = null 
         <input type="checkbox" checked={variable.enabled !== false} disabled readOnly />
       </EnabledCell>
       <NameCell style={{ width: columnWidths.name }}>
-        <span className="inherited-name">{variable.name}</span>
+        <span className="inherited-name-cell">
+          <span className="inherited-name">{variable.name}</span>
+          {sourceResolution?.hasMultipleSources && (
+            <button
+              type="button"
+              className="inherited-source-resolution"
+              data-testid={`env-inherited-source-resolution-${variable.name}`}
+              title={formatSourceResolutionSummary(sourceResolution)}
+              aria-label={formatSourceResolutionSummary(sourceResolution)}
+            >
+              <IconInfoCircle size={14} strokeWidth={1.75} />
+            </button>
+          )}
+        </span>
       </NameCell>
       <ValueCell style={{ width: columnWidths.value }} className="overflow-hidden">
         <div className="inherited-value-cell">

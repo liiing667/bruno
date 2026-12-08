@@ -848,6 +848,60 @@ const GlobalStyle = createGlobalStyle`
     margin-top: 0.25rem;
   }
 
+  .CodeMirror-brunoVarInfo .var-source-resolution {
+    margin-top: 0.5rem;
+    padding: 0.5rem 0.625rem;
+    border: 1px solid ${(props) => props.theme.border.border0};
+    border-radius: ${(props) => props.theme.border.radius.base};
+    background: ${(props) => props.theme.dropdown.hoverBg};
+    font-size: ${(props) => props.theme.font.size.xs};
+    line-height: 1.35;
+  }
+
+  .CodeMirror-brunoVarInfo .var-source-resolution-heading {
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: ${(props) => props.theme.dropdown.mutedText};
+    margin-bottom: 0.25rem;
+  }
+
+  .CodeMirror-brunoVarInfo .var-source-resolution-source {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .CodeMirror-brunoVarInfo .var-source-name {
+    font-weight: 600;
+    color: ${(props) => props.theme.dropdown.color};
+    word-break: break-all;
+  }
+
+  .CodeMirror-brunoVarInfo .var-source-kind {
+    padding: 0.0625rem 0.375rem;
+    border-radius: 999px;
+    background: ${(props) => props.theme.colors?.background?.secondary || 'rgba(127, 127, 127, 0.16)'};
+    color: ${(props) => props.theme.dropdown.mutedText};
+    white-space: nowrap;
+  }
+
+  .CodeMirror-brunoVarInfo .var-source-resolution-note {
+    margin-top: 0.25rem;
+    color: ${(props) => props.theme.dropdown.color};
+  }
+
+  .CodeMirror-brunoVarInfo .var-source-alternatives {
+    margin: 0.375rem 0 0;
+    padding-left: 1rem;
+    color: ${(props) => props.theme.dropdown.mutedText};
+  }
+
+  .CodeMirror-brunoVarInfo .var-source-alternative {
+    margin-top: 0.125rem;
+    word-break: break-word;
+  }
+
   .CodeMirror-brunoVarInfo .var-warning-note {
     font-size: 0.75rem;
     color: ${(props) => props.theme.colors.text.danger};

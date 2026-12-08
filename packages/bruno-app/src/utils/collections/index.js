@@ -2032,7 +2032,8 @@ export const getVariableScope = (variableName, collection, item, options = {}) =
         type: 'environment',
         value: envVar.value,
         data: { environment, variable: envVar },
-        inheritedFrom: envVar.inheritedFrom
+        inheritedFrom: envVar.inheritedFrom,
+        sourceCandidates: environmentVariables.filter((variable) => variable.name === variableName)
       });
     }
   }
@@ -2066,8 +2067,9 @@ export const getVariableScope = (variableName, collection, item, options = {}) =
       return storeScopeResult({
         type: 'global',
         value: globalVar.value,
-        data: { variableName, value: globalVar.value, variable: globalVar },
-        inheritedFrom: globalVar.inheritedFrom
+        data: { environment: globalEnvironment, variableName, value: globalVar.value, variable: globalVar },
+        inheritedFrom: globalVar.inheritedFrom,
+        sourceCandidates: globalVariables.filter((variable) => variable.name === variableName)
       });
     }
   }

@@ -17,8 +17,29 @@ export const EnabledCell = styled.td`
 `;
 
 export const NameCell = styled.td`
+  .inherited-name-cell {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
   .inherited-name {
     ${readOnlyText}
+  }
+
+  .inherited-source-resolution {
+    flex-shrink: 0;
+    display: inline-flex;
+    padding: 2px;
+    color: ${(props) => props.theme.colors.text.muted};
+    background: transparent;
+    border: none;
+    cursor: pointer;
+
+    &:hover {
+      color: ${(props) => props.theme.colors.accent};
+    }
   }
 `;
 

@@ -99,4 +99,42 @@ describe('collectionAddEnvFileEvent', () => {
 
     expect(nextState.collections[0].environments[0].externalSecrets).toBeUndefined();
   });
+
+  it('keeps an unsaved draft when a rename migration reloads the child extends file', () => {
+    const child = makeEnvironment({
+      uid: 'env-child',
+      name: 'dev',
+      extends: 'base',
+      variables: [
+        { uid: 'saved-token', name: 'token', value: 'saved-child', type: 'text', enabled: true, secret: false }
+      ]
+    });
+    const state = makeInitialState([child]);
+    state.collections[0].environmentsDraft = {
+      environmentUid: 'env-child',
+      variables: [
+        { uid: 'draft-token', name: 'token', value: 'unsaved-plain-twin', type: 'text', enabled: true, secret: false }
+      ]
+    };
+
+    const reloadedChild = makeEnvironment({
+      uid: 'env-child',
+      name: 'dev',
+      extends: 'base-renamed',
+      variables: [
+        { uid: 'reparsed-token', name: 'token', value: 'saved-child', type: 'text', enabled: true, secret: false }
+      ]
+    });
+
+    const nextState = reducer(
+      state,
+      collectionAddEnvFileEvent({ environment: reloadedChild, collectionUid: COLLECTION_UID })
+    );
+
+    const collection = nextState.collections[0];
+    expect(collection.environments[0].extends).toBe('base-renamed');
+    expect(collection.environments[0].variables[0].uid).toBe('saved-token');
+    expect(collection.environmentsDraft.environmentUid).toBe('env-child');
+    expect(collection.environmentsDraft.variables[0].value).toBe('unsaved-plain-twin');
+  });
 });

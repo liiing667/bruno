@@ -135,6 +135,18 @@ const Wrapper = styled.div`
     width: 100%;
   }
 
+  .source-resolution-indicator {
+    flex-shrink: 0;
+    padding: 2px;
+    margin-left: 2px;
+    color: ${(props) => props.theme.colors.text.muted};
+
+    &:hover {
+      color: ${(props) => props.theme.colors.accent};
+      background: transparent;
+    }
+  }
+
   .no-results {
     padding: 24px;
     text-align: center;

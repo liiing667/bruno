@@ -20,6 +20,11 @@ export const buildVarInfoPopupLocators = (page: Page) => ({
   secretToggle: (popup: Locator) => popup.getByTestId('var-info-secret-toggle'),
   copyButton: (popup: Locator) => popup.getByTestId('var-info-copy-button'),
   readonlyNote: (popup: Locator) => popup.getByTestId('var-info-readonly-note'),
+  sourceResolution: (popup: Locator) => popup.getByTestId('var-info-source-resolution'),
+  uniqueSourceName: (popup: Locator) => popup.getByTestId('var-info-unique-source-name'),
+  uniqueSourceKind: (popup: Locator) => popup.getByTestId('var-info-unique-source-kind'),
+  sourceReason: (popup: Locator) => popup.getByTestId('var-info-source-reason'),
+  sourceAlternatives: (popup: Locator) => popup.getByTestId('var-info-source-alternatives'),
   warningNote: (popup: Locator) => popup.getByTestId('var-info-warning-note'),
   // The editor container itself (hidden until the value display is clicked).
   editorContainer: (popup: Locator) => popup.getByTestId('var-info-value-editor'),

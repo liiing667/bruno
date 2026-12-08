@@ -894,7 +894,7 @@ class CollectionWatcher {
     // Always ignore node_modules and .git, regardless of user config
     // This prevents infinite loops with symlinked directories (e.g., npm workspaces)
     // Keep in sync with `ALWAYS_IGNORED` in bruno-app's useCollectionsSearch hook.
-    const defaultIgnores = ['node_modules', '.git'];
+    const defaultIgnores = ['node_modules', '.git', '.bruno'];
 
     const watcher = chokidar.watch(watchPath, {
       ignoreInitial,

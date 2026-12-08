@@ -8,7 +8,8 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconGripVertical,
-  IconMinusVertical
+  IconMinusVertical,
+  IconInfoCircle
 } from '@tabler/icons';
 import { useTheme } from 'providers/Theme';
 import { useSelector, useDispatch } from 'react-redux';
@@ -21,7 +22,7 @@ import StyledWrapper, { CHECKBOX_COLUMN_WIDTH, ACTIONS_COLUMN_WIDTH } from './St
 import { uuid } from 'utils/common';
 import { useFormik } from 'formik';
 import * as Yup from 'yup';
-import { BRUNO_VARIABLE_DATATYPES, valueToString, getDuplicateSecretNames } from '@usebruno/common/utils';
+import { BRUNO_VARIABLE_DATATYPES, valueToString, getDuplicateSecretNames, resolveEnvironmentInheritance } from '@usebruno/common/utils';
 import { variableNameRegex } from 'utils/common/regex';
 import { INVALID_VARIABLE_NAME_ERROR } from 'utils/common/variables';
 import toast from 'react-hot-toast';
@@ -42,6 +43,7 @@ import ColumnSortHeader from 'components/EditableTable/ColumnSortHeader';
 import { useReconcileSavedEnvironment } from './useReconcileSavedEnvironment';
 import InheritedVariableRow from './InheritedVariableRow';
 import { AUTOCOMPLETE_TRIGGER } from 'utils/common/constants';
+import { getEnvironmentVariableSourceResolution, formatSourceResolutionSummary } from 'utils/environmentSourceResolution';
 
 const MIN_H = 35 * 2;
 const MIN_COLUMN_WIDTH = 80;
@@ -60,6 +62,25 @@ const orderVarsBySecret = (vars) => {
 
 const ROW_SECTION_HEADER = 'sectionHeader';
 const ROW_INHERITED_VARIABLE = 'inheritedVariable';
+
+const SourceResolutionIndicator = ({ resolution, name }) => {
+  if (!resolution?.hasMultipleSources) {
+    return null;
+  }
+
+  const summary = formatSourceResolutionSummary(resolution);
+  return (
+    <button
+      type="button"
+      className="source-resolution-indicator"
+      data-testid={`env-var-source-resolution-${name}`}
+      title={summary}
+      aria-label={summary}
+    >
+      <IconInfoCircle size={14} strokeWidth={1.75} />
+    </button>
+  );
+};
 
 const TableRow = React.memo(
   ({ children, item, style, context, ...rest }) => {
@@ -387,6 +408,29 @@ const EnvironmentVariablesTable = ({
   ]);
 
   const resolvableVariables = useMemo(() => getAllVariables(_collection), [_collection]);
+
+  const sourceResolutionContext = useMemo(() => {
+    const targetEnvironment = hasDraftForThisEnv && draft?.variables
+      ? { ...environment, variables: draft.variables }
+      : environment;
+    const inheritanceEnvironments = collection?.environments || _collection.globalEnvironments || [];
+    const resolved = resolveEnvironmentInheritance({
+      environments: inheritanceEnvironments,
+      targetEnvironment,
+      merge: true
+    });
+
+    return {
+      targetEnvironment,
+      resolvedVariables: resolved?.variables || []
+    };
+  }, [collection?.environments, _collection.globalEnvironments, environment, hasDraftForThisEnv, draft?.variables]);
+
+  const getSourceResolution = useCallback((name) => getEnvironmentVariableSourceResolution({
+    resolvedVariables: sourceResolutionContext.resolvedVariables,
+    variableName: name,
+    targetEnvironment: sourceResolutionContext.targetEnvironment
+  }), [sourceResolutionContext]);
 
   // Reuse the previous initialValues when only uids changed but the content is
   // identical.
@@ -1051,6 +1095,7 @@ const EnvironmentVariablesTable = ({
                   variable={item.variable}
                   columnWidths={columnWidths}
                   sensitiveWarning={renderSensitiveWarning ? renderSensitiveWarning(item.variable) : null}
+                  sourceResolution={getSourceResolution(item.variable.name)}
                 />
               );
             }
@@ -1065,6 +1110,7 @@ const EnvironmentVariablesTable = ({
               ? null
               : formik.getFieldMeta(`${actualIndex}.name`).error
                 || (isDuplicateSecret ? DUPLICATE_SECRET_NAME_FIELD_ERROR : null);
+            const sourceResolution = isEmptyRow ? null : getSourceResolution(variable.name);
 
             return (
               <>
@@ -1117,6 +1163,7 @@ const EnvironmentVariablesTable = ({
                       id={`error-${actualIndex}.name-${actualIndex}`}
                       error={rowError}
                     />
+                    <SourceResolutionIndicator resolution={sourceResolution} name={variable.name} />
                   </div>
                 </td>
                 <td style={{ width: columnWidths.value }} className="overflow-hidden">

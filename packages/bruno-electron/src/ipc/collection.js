@@ -88,7 +88,15 @@ const { transformBrunoConfigBeforeSave, transformBrunoConfigAfterRead } = requir
 const { REQUEST_TYPES } = require('../utils/constants');
 const { cancelOAuth2AuthorizationRequest, isOauth2AuthorizationRequestInProgress } = require('../utils/oauth2-protocol-handler');
 const { findUniqueFolderName } = require('../utils/collection-import');
-const { renameEnvironmentExtendsReferences } = require('../utils/environments');
+const {
+  renameEnvironmentExtendsReferences,
+  planEnvironmentRenameReferences,
+  createEnvironmentRenameJournal,
+  updateEnvironmentRenameJournal,
+  listEnvironmentRenameJournals,
+  recoverEnvironmentRenameJournal,
+  removeRenameJournal
+} = require('../utils/environments');
 const { saveSpecAndUpdateMetadata, cleanupSpecFilesForCollection } = require('./openapi-sync');
 const { recordRecentCollections, recordRecentCollectionClose, forgetMissingRecentCollections, moveRecentCollection, renameRecentCollection } = require('../app/recent-collections');
 const {
@@ -837,7 +845,50 @@ const registerRendererEventHandlers = (mainWindow, watcher) => {
   });
 
   // rename environment
+  ipcMain.handle('renderer:plan-rename-environment', async (event, collectionPathname, environmentName, newName) => {
+    try {
+      validatePathIsInsideCollection(collectionPathname);
+      const format = getCollectionFormat(collectionPathname);
+      const environmentsDirPath = path.join(collectionPathname, 'environments');
+
+      return await planEnvironmentRenameReferences({
+        environmentsDirPath,
+        format,
+        oldName: environmentName,
+        newName
+      });
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  });
+
+  ipcMain.handle('renderer:list-environment-rename-journals', async (event, collectionPathname) => {
+    try {
+      validatePathIsInsideCollection(collectionPathname);
+      return await listEnvironmentRenameJournals(collectionPathname);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  });
+
+  ipcMain.handle('renderer:recover-environment-rename', async (event, collectionPathname, payload = {}) => {
+    try {
+      validatePathIsInsideCollection(collectionPathname);
+      if (!payload.journalId) {
+        throw new Error('Environment rename journal id is required');
+      }
+
+      return await recoverEnvironmentRenameJournal({
+        collectionPathname,
+        journalId: payload.journalId
+      });
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  });
+
   ipcMain.handle('renderer:rename-environment', async (event, collectionPathname, environmentName, newName) => {
+    let renameJournal = null;
     try {
       const format = getCollectionFormat(collectionPathname);
       const envFilePath = resolveEnvironmentFilePath(collectionPathname, environmentName, format);
@@ -851,8 +902,20 @@ const registerRendererEventHandlers = (mainWindow, watcher) => {
         throw new Error(`environment: ${newEnvFilePath} already exists`);
       }
 
+      renameJournal = await createEnvironmentRenameJournal({
+        collectionPathname,
+        format,
+        oldName: environmentName,
+        newName
+      });
+
       moveRequestUid(envFilePath, newEnvFilePath);
       fs.renameSync(envFilePath, newEnvFilePath);
+      renameJournal.parent.moved = true;
+      await updateEnvironmentRenameJournal(collectionPathname, renameJournal, {
+        status: 'parent-renamed',
+        parent: renameJournal.parent
+      });
 
       // only the yml format persists the name; bru derives it from the filename
       if (format === 'yml') {
@@ -867,13 +930,53 @@ const registerRendererEventHandlers = (mainWindow, watcher) => {
 
       environmentSecretsStore.renameEnvironment(collectionPathname, environmentName, newName);
 
-      await renameEnvironmentExtendsReferences({
+      const migration = await renameEnvironmentExtendsReferences({
         environmentsDirPath: path.join(collectionPathname, 'environments'),
         format,
         oldName: environmentName,
-        newName
+        newName,
+        journal: renameJournal,
+        collectionPathname
       });
+
+      if (migration.failedCount > 0) {
+        // Return the structured partial result instead of rejecting: Electron IPC does not preserve
+        // arbitrary Error properties, and the renderer needs the per-file report to open recovery.
+        return {
+          ok: false,
+          status: 'partial',
+          journalId: renameJournal.id,
+          message: `Renamed "${environmentName}" to "${newName}" and updated ${migration.updatedCount} of ${migration.references.length} references; ${migration.failedCount} reference update(s) failed.`,
+          migration: {
+            referenceCount: migration.references.length,
+            updatedCount: migration.updatedCount,
+            failedCount: migration.failedCount,
+            references: migration.references
+          }
+        };
+      }
+
+      // All reference migrations committed; the journal is only needed for interrupted/partial runs.
+      await removeRenameJournal(collectionPathname, renameJournal.id);
+
+      return {
+        ok: true,
+        journalId: renameJournal.id,
+        migration: {
+          referenceCount: migration.references.length,
+          updatedCount: migration.updatedCount,
+          failedCount: migration.failedCount
+        }
+      };
     } catch (error) {
+      if (renameJournal?.id) {
+        await updateEnvironmentRenameJournal(collectionPathname, renameJournal, {
+          status: 'failed',
+          error: { message: error.message, code: error.code || null }
+        }).catch((journalError) => {
+          console.error('Failed to mark environment rename journal failed:', journalError);
+        });
+      }
       return Promise.reject(error);
     }
   });

@@ -2,7 +2,7 @@ import { IconCopy, IconEdit, IconTrash, IconCheck, IconX, IconSearch, IconDevice
 import { useState, useRef, useEffect, useMemo } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { resolveEnvironmentInheritance } from '@usebruno/common/utils';
-import { renameEnvironment, saveEnvironmentExtends, updateEnvironmentColor } from 'providers/ReduxStore/slices/collections/actions';
+import { saveEnvironmentExtends, updateEnvironmentColor } from 'providers/ReduxStore/slices/collections/actions';
 import { validateName, validateNameError } from 'utils/common/regex';
 import toast from 'react-hot-toast';
 import CopyEnvironment from 'components/Environments/EnvironmentSettings/CopyEnvironment';
@@ -17,7 +17,7 @@ import useEnvironmentTabs from 'hooks/useEnvironmentTabs';
 import StyledWrapper from './StyledWrapper';
 import DeleteCollectionEnvironments from '../../DeleteCollectionEnvironments';
 
-const EnvironmentDetails = ({ environment, setIsModified, collection, searchQuery, setSearchQuery, isSearchExpanded, setIsSearchExpanded, debouncedSearchQuery, searchInputRef }) => {
+const EnvironmentDetails = ({ environment, setIsModified, collection, onRenameRequest, searchQuery, setSearchQuery, isSearchExpanded, setIsSearchExpanded, debouncedSearchQuery, searchInputRef }) => {
   const dispatch = useDispatch();
   const environments = collection?.environments || [];
 
@@ -106,16 +106,10 @@ const EnvironmentDetails = ({ environment, setIsModified, collection, searchQuer
       return;
     }
 
-    dispatch(renameEnvironment(newName, environment.uid, collection.uid))
-      .then(() => {
-        toast.success('Environment renamed!');
-        setIsRenaming(false);
-        setNewName('');
-        setNameError('');
-      })
-      .catch(() => {
-        toast.error('An error occurred while renaming the environment');
-      });
+    setIsRenaming(false);
+    setNewName('');
+    setNameError('');
+    onRenameRequest?.(environment, newName.trim());
   };
 
   const handleCancelRename = () => {

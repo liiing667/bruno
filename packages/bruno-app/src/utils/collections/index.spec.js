@@ -232,13 +232,20 @@ describe('getVariableScope — global environment secrets', () => {
 
   it('flags a global-scoped variable as secret when its row is marked secret', () => {
     const variable = { uid: 'v1', name: 'apiToken', value: 'super-secret', enabled: true, secret: true };
+    const collection = buildCollection([variable]);
 
-    const scopeInfo = getVariableScope('apiToken', buildCollection([variable]), null);
+    const scopeInfo = getVariableScope('apiToken', collection, null);
 
     expect(scopeInfo).toEqual({
       type: 'global',
       value: 'super-secret',
-      data: { variableName: 'apiToken', value: 'super-secret', variable }
+      data: {
+        environment: collection.globalEnvironments[0],
+        variableName: 'apiToken',
+        value: 'super-secret',
+        variable
+      },
+      sourceCandidates: [variable]
     });
     expect(isVariableSecret(scopeInfo)).toBe(true);
   });

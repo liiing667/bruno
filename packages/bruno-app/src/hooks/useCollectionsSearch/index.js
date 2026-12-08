@@ -29,7 +29,7 @@ const needsSearchOverlay = (collection) => collection?.mountStatus !== 'mounted'
 // Electron always merges these into brunoConfig.ignore on load; ignore them in the signature
 // so a mount does not restart search and blank the overlay mid-click.
 // Keep in sync with `defaultIgnores` in bruno-electron's collection-watcher.
-const ALWAYS_IGNORED = new Set(['node_modules', '.git']);
+const ALWAYS_IGNORED = new Set(['node_modules', '.git', '.bruno']);
 
 const ignoreSignature = (ignore = {}) => Object.keys(ignore).sort()
   .map((root) => {

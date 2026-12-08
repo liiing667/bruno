@@ -104,9 +104,16 @@ export const createEnvironment = async (
  * Rename the environment currently open in the environment settings tab
  * @param page - The page object
  * @param newName - The new name for the environment
+ * @param options - `confirmImpactReview` keeps the pre-flight impact modal open when false so a
+ *   test can inspect it (or inject a fault) before confirming the rename. Defaults to true, which
+ *   preserves the original click-through behaviour for every existing caller.
  * @returns void
  */
-export const renameEnvironment = async (page: Page, newName: string) => {
+export const renameEnvironment = async (
+  page: Page,
+  newName: string,
+  { confirmImpactReview = true }: { confirmImpactReview?: boolean } = {}
+) => {
   await test.step(`Rename environment to "${newName}"`, async () => {
     const locators = buildLocators(page);
     await locators.environment.renameAction().click();
@@ -116,7 +123,18 @@ export const renameEnvironment = async (page: Page, newName: string) => {
     await nameInput.fill(newName);
     await nameInput.press('Enter');
 
-    await expect(nameInput).toBeHidden();
+    // Collection renames now open a pre-flight impact review. The workspace/global editor still uses
+    // its direct rename modal flow, so fall back to waiting for the inline editor to close.
+    const impactModal = locators.environment.renameImpactModal();
+    try {
+      await impactModal.waitFor({ state: 'visible', timeout: 2000 });
+      if (confirmImpactReview) {
+        await locators.environment.renameImpactSubmit().click();
+        await expect(impactModal).toHaveCount(0);
+      }
+    } catch {
+      await expect(nameInput).toBeHidden();
+    }
   });
 };
 

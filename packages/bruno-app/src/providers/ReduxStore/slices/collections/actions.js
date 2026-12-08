@@ -2275,6 +2275,57 @@ export const renameEnvironment = (newName, environmentUid, collectionUid) => (di
   });
 };
 
+export const planEnvironmentRename = ({ collectionUid, oldName, newName }) => (dispatch, getState) => {
+  return new Promise((resolve, reject) => {
+    const state = getState();
+    const collection = findCollectionByUid(state.collections.collections, collectionUid);
+    if (!collection) {
+      return reject(new Error('Collection not found'));
+    }
+
+    const sanitizedName = sanitizeName(newName);
+    if (!sanitizedName) {
+      return reject(new Error('Environment name is required'));
+    }
+
+    const { ipcRenderer } = window;
+    ipcRenderer
+      .invoke('renderer:plan-rename-environment', collection.pathname, oldName, sanitizedName)
+      .then(resolve)
+      .catch(reject);
+  });
+};
+
+export const listEnvironmentRenameJournals = ({ collectionUid }) => (dispatch, getState) => {
+  return new Promise((resolve, reject) => {
+    const state = getState();
+    const collection = findCollectionByUid(state.collections.collections, collectionUid);
+    if (!collection) {
+      return reject(new Error('Collection not found'));
+    }
+
+    window.ipcRenderer
+      .invoke('renderer:list-environment-rename-journals', collection.pathname)
+      .then(resolve)
+      .catch(reject);
+  });
+};
+
+export const recoverEnvironmentRenameMigration = ({ collectionUid, journalId }) => (dispatch, getState) => {
+  return new Promise((resolve, reject) => {
+    const state = getState();
+    const collection = findCollectionByUid(state.collections.collections, collectionUid);
+    if (!collection) {
+      return reject(new Error('Collection not found'));
+    }
+
+    window.ipcRenderer
+      .invoke('renderer:recover-environment-rename', collection.pathname, { journalId })
+      .then(resolve)
+      .catch(reject);
+  });
+};
+
 export const deleteEnvironment = (environmentUid, collectionUid) => (dispatch, getState) => {
   return new Promise((resolve, reject) => {
     const state = getState();

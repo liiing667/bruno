@@ -32,6 +32,7 @@ import { SCOPE_ICON } from 'utils/codemirror/scopeIcons';
 import { createCopyButton } from 'utils/codemirror/copyButton';
 import { createAddToScopeSwitcher } from 'utils/codemirror/addToScopeSwitcher';
 import { goToVariableDefinition } from 'utils/codemirror/goToVariableDefinition';
+import { getEnvironmentVariableSourceResolution, formatSourceResolutionSummary } from 'utils/environmentSourceResolution';
 
 let CodeMirror;
 const SERVER_RENDERED = typeof window === 'undefined' || global['PREVENT_CODEMIRROR_RENDER'] === true;
@@ -161,6 +162,62 @@ const getCopyButton = (getVariableValue, onCopy) => createCopyButton(() => {
   return toDisplayString(value, String(value));
 }, { testId: 'var-info-copy-button', onCopy });
 
+const createSourceResolutionElement = (resolution) => {
+  if (!resolution?.winner || !resolution.hasMultipleSources) {
+    return null;
+  }
+
+  const container = document.createElement('div');
+  container.className = 'var-source-resolution';
+  container.setAttribute('data-testid', 'var-info-source-resolution');
+  container.title = formatSourceResolutionSummary(resolution);
+
+  const heading = document.createElement('div');
+  heading.className = 'var-source-resolution-heading';
+  heading.setAttribute('data-testid', 'var-info-source-heading');
+  heading.textContent = 'Unique source';
+  container.appendChild(heading);
+
+  const sourceRow = document.createElement('div');
+  sourceRow.className = 'var-source-resolution-source';
+
+  const sourceName = document.createElement('span');
+  sourceName.className = 'var-source-name';
+  sourceName.setAttribute('data-testid', 'var-info-unique-source-name');
+  sourceName.textContent = resolution.winner.name;
+  sourceRow.appendChild(sourceName);
+
+  const sourceKind = document.createElement('span');
+  sourceKind.className = 'var-source-kind';
+  sourceKind.setAttribute('data-testid', 'var-info-unique-source-kind');
+  sourceKind.textContent = resolution.winner.kind;
+  sourceRow.appendChild(sourceKind);
+  container.appendChild(sourceRow);
+
+  const explanation = document.createElement('div');
+  explanation.className = 'var-source-resolution-note';
+  explanation.setAttribute('data-testid', 'var-info-source-reason');
+  explanation.textContent = resolution.candidates.find((candidate) => candidate.effective)?.reason || resolution.explanation;
+  container.appendChild(explanation);
+
+  const alternatives = resolution.candidates.filter((candidate) => !candidate.effective);
+  if (alternatives.length > 0) {
+    const list = document.createElement('ul');
+    list.className = 'var-source-alternatives';
+    list.setAttribute('data-testid', 'var-info-source-alternatives');
+    alternatives.forEach((candidate) => {
+      const item = document.createElement('li');
+      item.className = 'var-source-alternative';
+      item.setAttribute('data-testid', `var-info-source-alternative-${candidate.sourceName.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`);
+      item.textContent = `${candidate.sourceName} · ${candidate.sourceKind}${candidate.enabled === false ? ' (disabled)' : ''}: ${candidate.reason}`;
+      list.appendChild(item);
+    });
+    container.appendChild(list);
+  }
+
+  return container;
+};
+
 export const renderVarInfo = (token, options) => {
   // Extract variable name and value based on token
   const { variableName, variableValue } = extractVariableInfo(token.string, options.variables);
@@ -264,6 +321,14 @@ export const renderVarInfo = (token, options) => {
   // Check if variable is read-only (process.env, runtime, dynamic/faker, oauth2, and undefined variables cannot be
   // edited; an inherited variable is owned by the environment it comes from, so it is edited there)
   const isReadOnly = scopeInfo.type === 'process.env' || scopeInfo.type === 'runtime' || scopeInfo.type === 'dynamic' || scopeInfo.type === 'oauth2' || scopeInfo.type === 'undefined' || hasRuntimeVariable || !!scopeInfo.inheritedFrom;
+  const sourceResolution = ['environment', 'global'].includes(scopeInfo.type)
+    ? getEnvironmentVariableSourceResolution({
+        resolvedVariables: scopeInfo.sourceCandidates || [],
+        variableName,
+        targetEnvironment: scopeInfo.data?.environment || null
+      })
+    : null;
+  const sourceResolutionElement = createSourceResolutionElement(sourceResolution);
 
   // `??` preserves typed falsy values (false / 0); `||` would clobber them to ''.
   const rawValue = scopeInfo.value ?? '';
@@ -821,6 +886,10 @@ export const renderVarInfo = (token, options) => {
   }
 
   into.appendChild(valueContainer);
+
+  if (sourceResolutionElement) {
+    into.appendChild(sourceResolutionElement);
+  }
 
   if (valueContainer._addToSwitcher) {
     into.appendChild(valueContainer._addToSwitcher);

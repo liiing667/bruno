@@ -255,15 +255,28 @@ class GlobalEnvironmentsManager {
         fs.unlinkSync(envFile.filePath);
       }
 
-      await renameEnvironmentExtendsReferences({
+      const migrationReport = await renameEnvironmentExtendsReferences({
         environmentsDirPath: this.getEnvironmentsDir(workspacePath),
         format: 'yml',
         oldName,
         newName
       });
 
+      if (migrationReport?.failedCount > 0) {
+        const migrationError = new Error(
+          `Renamed workspace environment "${oldName}" to "${newName}", but ${migrationReport.failedCount} inherited reference(s) could not be updated.`
+        );
+        migrationError.code = 'ENVIRONMENT_RENAME_MIGRATION_PARTIAL';
+        migrationError.report = migrationReport;
+        throw migrationError;
+      }
+
       const newUid = generateUidBasedOnHash(newFilePath);
-      return { uid: newUid, name: newName };
+      return { uid: newUid, name: newName, migration: {
+        referenceCount: migrationReport?.references?.length || 0,
+        updatedCount: migrationReport?.updatedCount || 0,
+        failedCount: 0
+      } };
     } catch (error) {
       throw error;
     }

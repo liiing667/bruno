@@ -160,11 +160,11 @@ describe('createSearchStore', () => {
   it('keeps the active search when ignore patterns only change order, duplicates, or always-ignored folders', () => {
     const store = createSearchStore();
     store.subscribe(() => {});
-    store.setContext({ roots: ['/a'], indexRoots: ['/a'], ignore: { '/a': ['node_modules', '.git', 'generated'] } });
+    store.setContext({ roots: ['/a'], indexRoots: ['/a'], ignore: { '/a': ['node_modules', '.git', '.bruno', 'generated'] } });
     startSearch(store, 'hit');
 
     store.setContext({ ignore: { '/a': ['generated'] } });
-    store.setContext({ ignore: { '/a': ['generated', 'generated', '.git'] } });
+    store.setContext({ ignore: { '/a': ['generated', 'generated', '.git', '.bruno'] } });
 
     const searches = window.ipcRenderer.invoke.mock.calls.filter(([channel]) => channel === 'renderer:search-collections');
     expect(searches).toHaveLength(1);
@@ -173,7 +173,7 @@ describe('createSearchStore', () => {
   it('keeps the active search when a mounting collection drops only always-ignored folders from ignore', () => {
     const store = createSearchStore();
     store.subscribe(() => {});
-    store.setContext({ roots: ['/a'], indexRoots: ['/a'], ignore: { '/a': ['node_modules', '.git'] } });
+    store.setContext({ roots: ['/a'], indexRoots: ['/a'], ignore: { '/a': ['node_modules', '.git', '.bruno'] } });
     startSearch(store, 'hit');
 
     store.setContext({ roots: [], ignore: {} });

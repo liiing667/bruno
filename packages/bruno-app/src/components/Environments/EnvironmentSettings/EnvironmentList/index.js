@@ -16,6 +16,9 @@ import ColorBadge from 'components/ColorBadge';
 import CopyEnvironment from '../CopyEnvironment';
 import DeleteCollectionEnvironments from '../DeleteCollectionEnvironments';
 import ExportEnvironmentModal from 'components/Environments/Common/ExportEnvironmentModal';
+import EnvironmentRenameImpactModal from 'components/Environments/Common/EnvironmentRenameImpactModal';
+import EnvironmentRenameRecoveryModal from 'components/Environments/Common/EnvironmentRenameRecoveryModal';
+import EnvironmentRenameRecoveryGate from 'components/Environments/Common/EnvironmentRenameRecoveryGate';
 import ContextMenu from 'ui/ContextMenu';
 import RowActionsMenu from 'components/Environments/Common/EnvironmentSelection/RowActionsMenu';
 import useEnvironmentActions from 'components/Environments/Common/EnvironmentSelection/useEnvironmentActions';
@@ -26,7 +29,6 @@ import { isEqual } from 'lodash';
 import { useDispatch, useSelector } from 'react-redux';
 import {
   addEnvironment,
-  renameEnvironment,
   selectEnvironment,
   saveDotEnvVariables,
   saveDotEnvRaw,
@@ -67,6 +69,8 @@ const EnvironmentList = ({
   const [renamingEnvUid, setRenamingEnvUid] = useState(null);
   const [newEnvName, setNewEnvName] = useState('');
   const [envNameError, setEnvNameError] = useState('');
+  const [renameImpact, setRenameImpact] = useState(null);
+  const [renameRecovery, setRenameRecovery] = useState(null);
   const inputRef = useRef(null);
   const renameContainerRef = useRef(null);
   const createContainerRef = useRef(null);
@@ -330,22 +334,28 @@ const EnvironmentList = ({
       return;
     }
 
-    dispatch(renameEnvironment(newEnvName, renamingEnvUid, collection.uid))
-      .then(() => {
-        toast.success('Environment renamed!');
-        setRenamingEnvUid(null);
-        setNewEnvName('');
-        setEnvNameError('');
-      })
-      .catch(() => {
-        toast.error('An error occurred while renaming the environment');
-      });
+    setRenamingEnvUid(null);
+    setNewEnvName('');
+    setEnvNameError('');
+    setRenameImpact({ environment: renamingEnv, newName: newEnvName });
   };
 
   const handleCancelRename = useCallback(() => {
     setRenamingEnvUid(null);
     setNewEnvName('');
     setEnvNameError('');
+  }, []);
+
+  const handleRenameRequest = useCallback((environment, nextName) => {
+    setRenameImpact({ environment, newName: nextName });
+  }, []);
+
+  const handleRenamePartialFailure = useCallback((report) => {
+    setRenameRecovery(report);
+  }, []);
+
+  const handleRecoveryAvailable = useCallback((report) => {
+    setRenameRecovery((current) => current || report);
   }, []);
 
   useOnClickOutside(renameContainerRef, handleSaveRename, !!renamingEnvUid);
@@ -626,6 +636,7 @@ const EnvironmentList = ({
             setIsModified={setIsModified}
             originalEnvironmentVariables={originalEnvironmentVariables}
             collection={collection}
+            onRenameRequest={handleRenameRequest}
             searchQuery={envSearchQuery}
             setSearchQuery={setEnvSearchQuery}
             isSearchExpanded={isEnvSearchExpanded}
@@ -1023,6 +1034,31 @@ const EnvironmentList = ({
 
         {renderContent()}
       </div>
+
+      <EnvironmentRenameRecoveryGate
+        collection={collection}
+        onRecoveryAvailable={handleRecoveryAvailable}
+      />
+
+      {renameImpact && (
+        <EnvironmentRenameImpactModal
+          collection={collection}
+          environment={renameImpact.environment}
+          newName={renameImpact.newName}
+          onClose={() => setRenameImpact(null)}
+          onPartialFailure={handleRenamePartialFailure}
+        />
+      )}
+
+      {renameRecovery && (
+        <EnvironmentRenameRecoveryModal
+          collection={collection}
+          report={renameRecovery}
+          journalId={renameRecovery.journalId}
+          onClose={() => setRenameRecovery(null)}
+          onRecovered={() => setRenameRecovery(null)}
+        />
+      )}
     </StyledWrapper>
   );
 };

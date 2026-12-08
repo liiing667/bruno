@@ -124,7 +124,7 @@ const openCollection = async (win, watcher, collectionPath, options = {}) => {
     const uid = generateUidBasedOnHash(collectionPath);
 
     // Always ensure node_modules and .git are ignored, regardless of user config
-    const defaultIgnores = ['node_modules', '.git'];
+    const defaultIgnores = ['node_modules', '.git', '.bruno'];
     const userIgnores = brunoConfig.ignore || [];
     brunoConfig.ignore = [...new Set([...defaultIgnores, ...userIgnores])];
 
