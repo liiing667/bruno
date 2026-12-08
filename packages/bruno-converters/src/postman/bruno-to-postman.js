@@ -374,10 +374,17 @@ export const brunoToPostman = (collection, { preserveScripts = false } = {}) => 
           }
         };
       case 'graphql':
-        return {
-          mode: 'graphql',
-          graphql: body.graphql || {}
-        };
+        {
+          const graphql = body.graphql || {};
+          return {
+            mode: 'graphql',
+            graphql: {
+              query: graphql.query || '',
+              variables: graphql.variables || '',
+              ...(graphql.operationName ? { operationName: graphql.operationName } : {})
+            }
+          };
+        }
       default:
         return {
           mode: 'raw',

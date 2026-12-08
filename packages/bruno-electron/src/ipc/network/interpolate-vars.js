@@ -129,6 +129,9 @@ const interpolateVars = (request, envVariables = {}, runtimeVariables = {}, proc
   if (isGraphqlRequest && request.data && typeof request.data === 'object') {
     request.data.query = _interpolate(request.data.query, { escapeJSONStrings: true });
     request.data.variables = _interpolate(request.data.variables, { escapeJSONStrings: true });
+    if (typeof request.data.operationName === 'string') {
+      request.data.operationName = _interpolate(request.data.operationName, { escapeJSONStrings: true });
+    }
   }
 
   if (typeof contentType === 'string' && !isGraphqlRequest) {

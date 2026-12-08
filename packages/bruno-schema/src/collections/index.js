@@ -144,7 +144,11 @@ const requestMethodSchema = Yup.string()
 
 const graphqlBodySchema = Yup.object({
   query: Yup.string().nullable(),
-  variables: Yup.string().nullable()
+  variables: Yup.string().nullable(),
+  operationName: Yup.string().nullable(),
+  variableDrafts: Yup.object()
+    .of(Yup.string().nullable())
+    .nullable()
 })
   .noUnknown(true)
 

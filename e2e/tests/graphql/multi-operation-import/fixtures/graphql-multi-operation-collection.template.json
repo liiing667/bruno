@@ -1,0 +1,19 @@
+{
+  "format": "graphql-multi-operation-collection",
+  "name": "Local GraphQL Multi-Operation Collection",
+  "requestName": "Multi-operation GraphQL",
+  "endpoint": "__GRAPHQL_ENDPOINT__",
+  "selectedOperationName": "CreateUser",
+  "document": "query GetUser($id: ID!, $verbose: Boolean = false) {\n  user(id: $id) {\n    id\n    name\n    email @include(if: $verbose)\n  }\n}\n\nmutation CreateUser($name: String!, $email: String!, $age: Int = 30) {\n  createUser(input: { name: $name, email: $email, age: $age }) {\n    id\n    name\n    email\n    age\n  }\n}\n",
+  "operationVariables": {
+    "GetUser": {
+      "id": "user-1",
+      "traceId": "preview-unused-draft-key"
+    },
+    "CreateUser": {
+      "name": "Ada Lovelace",
+      "email": "ada@example.com",
+      "age": "thirty"
+    }
+  }
+}

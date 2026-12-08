@@ -12,6 +12,12 @@ import { convertOpenapiToBruno, isSwagger2Spec, buildOpenApiSyncBrunoConfig } fr
 import { processBrunoCollection } from 'utils/importers/bruno-collection';
 import { processOpenCollection } from 'utils/importers/opencollection';
 import { convertWsdlToBruno } from 'utils/importers/wsdl-collection';
+import {
+  GRAPHQL_COLLECTION_FORMAT,
+  buildGraphqlCollectionFromPreview,
+  createGraphqlImportPreview
+} from 'utils/importers/graphql-collection';
+import GraphQLImportPreviewModal from 'components/ImportCollectionLocation/GraphQLImportPreviewModal';
 import { toastError } from 'utils/common/error';
 import { addLog } from 'providers/ReduxStore/slices/logs';
 import Portal from 'components/Portal';
@@ -53,6 +59,8 @@ const getCollectionName = (format, rawData) => {
       return rawData.info?.name || 'OpenCollection';
     case 'wsdl':
       return 'WSDL Collection';
+    case 'graphql-collection':
+      return rawData.name || rawData.title || 'GraphQL Collection';
     case 'bruno-zip':
       return rawData.collectionName || 'Bruno Collection';
     default:
@@ -115,9 +123,14 @@ const ImportCollectionLocation = ({ onClose, handleSubmit, rawData, format, sour
   const [authPlacement, setAuthPlacement] = useState(DEFAULT_AUTH_PLACEMENT);
   const [requestNameSource, setRequestNameSource] = useState(DEFAULT_REQUEST_NAME_SOURCE);
   const [preserveScripts, setPreserveScripts] = useState(false);
+  const [graphqlPreview, setGraphqlPreview] = useState(() =>
+    format === GRAPHQL_COLLECTION_FORMAT ? createGraphqlImportPreview(rawData) : null
+  );
+  const [graphqlReviewedCollection, setGraphqlReviewedCollection] = useState(null);
   const isOpenApi = format === 'openapi';
   const isPostman = format === 'postman';
   const isZipImport = format === 'bruno-zip';
+  const isGraphqlCollection = format === GRAPHQL_COLLECTION_FORMAT;
   const isOpenApiFromUrl = isOpenApi && !!sourceUrl && !filePath;
   const isOpenApiFromFile = isOpenApi && !!filePath && !sourceUrl;
   const isSwagger2 = isOpenApi && isSwagger2Spec(rawData);
@@ -132,7 +145,9 @@ const ImportCollectionLocation = ({ onClose, handleSubmit, rawData, format, sour
     ? get(preferences, 'general.defaultLocation', '')
     : (activeWorkspace?.pathname ? path.join(activeWorkspace.pathname, 'collections') : '');
 
-  const collectionName = getCollectionName(format, rawData);
+  const activeRawData = graphqlReviewedCollection || rawData;
+  const activeFormat = graphqlReviewedCollection ? 'bruno' : format;
+  const collectionName = getCollectionName(activeFormat, activeRawData);
 
   const formik = useFormik({
     enableReinitialize: true,
@@ -146,7 +161,7 @@ const ImportCollectionLocation = ({ onClose, handleSubmit, rawData, format, sour
         .required('Location is required')
     }),
     onSubmit: async (values) => {
-      const { collection: convertedCollection, issues } = await convertCollection(format, rawData, { groupingType, collectionFormat, authPlacement, requestNameSource, preserveScripts, filePath });
+      const { collection: convertedCollection, issues } = await convertCollection(activeFormat, activeRawData, { groupingType, collectionFormat, authPlacement, requestNameSource, preserveScripts, filePath });
       const options = { format: collectionFormat };
 
       if (showCheckForSpecUpdatesOption && enableCheckForSpecUpdates) {
@@ -211,6 +226,21 @@ const ImportCollectionLocation = ({ onClose, handleSubmit, rawData, format, sour
       formik.handleSubmit();
     }
   };
+
+  if (isGraphqlCollection && graphqlPreview && !graphqlReviewedCollection) {
+    return (
+      <Portal>
+        <GraphQLImportPreviewModal
+          preview={graphqlPreview}
+          onPreviewChange={setGraphqlPreview}
+          onCancel={onClose}
+          onContinue={(reviewedPreview) => {
+            setGraphqlReviewedCollection(buildGraphqlCollectionFromPreview(reviewedPreview));
+          }}
+        />
+      </Portal>
+    );
+  }
 
   return (
     <Portal>

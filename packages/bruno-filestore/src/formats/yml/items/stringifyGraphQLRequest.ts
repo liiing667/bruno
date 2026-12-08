@@ -73,6 +73,19 @@ const stringifyGraphQLRequest = (item: BrunoItem): string => {
         hasBody = true;
       }
 
+      if (isNonEmptyString((brunoRequest.body.graphql as any).operationName)) {
+        (graphqlBody as any).operationName = (brunoRequest.body.graphql as any).operationName;
+        hasBody = true;
+      }
+
+      const variableDrafts = (brunoRequest.body.graphql as any).variableDrafts;
+      if (variableDrafts && typeof variableDrafts === 'object' && Object.keys(variableDrafts).length > 0) {
+        (graphqlBody as any).variableDrafts = Object.fromEntries(
+          Object.entries(variableDrafts).filter(([, value]) => typeof value === 'string')
+        );
+        hasBody = true;
+      }
+
       if (hasBody) {
         graphql.body = graphqlBody;
       }

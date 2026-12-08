@@ -33,7 +33,9 @@ const parseGraphQLRequest = (ocRequest: GraphQLRequest): BrunoItem => {
       multipartForm: [],
       graphql: {
         query: (graphql?.body as GraphQLBody)?.query || '',
-        variables: (graphql?.body as GraphQLBody)?.variables || ''
+        variables: (graphql?.body as GraphQLBody)?.variables || '',
+        operationName: (graphql?.body as any)?.operationName || '',
+        variableDrafts: (graphql?.body as any)?.variableDrafts || null
       },
       file: []
     },

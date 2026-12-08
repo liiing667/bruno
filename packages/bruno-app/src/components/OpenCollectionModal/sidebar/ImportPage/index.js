@@ -15,6 +15,8 @@ const ACCEPTED_FILE_TYPES = [
   '.yml',
   '.wsdl',
   '.zip',
+  '.graphql',
+  '.gql',
   'application/json',
   'application/yaml',
   'application/x-yaml',

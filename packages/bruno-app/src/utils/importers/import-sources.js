@@ -8,6 +8,13 @@ import { isInsomniaCollection } from './insomnia-collection';
 import { isOpenCollection } from './opencollection';
 import { isOpenApiSpec, isSwagger2Spec } from './openapi-collection';
 import { isPostmanCollection } from './postman-collection';
+import {
+  isGraphqlCollectionData,
+  isGraphqlMultiOperationDocumentText,
+  createGraphqlDocumentImportData,
+  GRAPHQL_DOCUMENT_FILE_EXTENSION,
+  GRAPHQL_COLLECTION_FORMAT
+} from './graphql-collection';
 import { isWSDLCollection } from './wsdl-collection';
 
 const UNSUPPORTED_FORMAT = 'Unsupported collection format';
@@ -30,6 +37,7 @@ const IMPORT_FORMATS = [
   ['postman', isPostmanCollection],
   ['insomnia', isInsomniaCollection],
   ['opencollection', isOpenCollectionExport],
+  [GRAPHQL_COLLECTION_FORMAT, isGraphqlCollectionData],
   ['bruno', isBrunoCollection]
 ];
 
@@ -52,6 +60,12 @@ const readZip = async (zipFilePath, fileName) => {
 };
 
 const parseImportFile = (text, file, filePath) => {
+  if (isGraphqlMultiOperationDocumentText(text) || (file?.name && GRAPHQL_DOCUMENT_FILE_EXTENSION.test(file.name))) {
+    if (isGraphqlMultiOperationDocumentText(text)) {
+      return { rawData: createGraphqlDocumentImportData(text, file?.name || ''), type: GRAPHQL_COLLECTION_FORMAT, filePath };
+    }
+  }
+
   const data = parseFileText(text, file);
   if (!data) {
     throw new Error('Failed to parse file content');
@@ -67,6 +81,16 @@ const parseImportFile = (text, file, filePath) => {
 };
 
 const parseFileForBulkImport = (text, file, filePath) => {
+  if (isGraphqlMultiOperationDocumentText(text)) {
+    return {
+      file,
+      data: createGraphqlDocumentImportData(text, file?.name || ''),
+      type: GRAPHQL_COLLECTION_FORMAT,
+      filePath,
+      rawContent: undefined
+    };
+  }
+
   const data = parseFileText(text, file);
   const type = detectImportFormat(data);
   return type
@@ -158,6 +182,9 @@ const parseRawText = (text) => {
 };
 
 const readRawText = async (text) => {
+  if (isGraphqlMultiOperationDocumentText(text)) {
+    return { rawData: createGraphqlDocumentImportData(text), type: GRAPHQL_COLLECTION_FORMAT };
+  }
   if (XML_TEXT.test(text)) {
     if (!isWsdlText(text)) {
       throw new Error(UNSUPPORTED_FORMAT);

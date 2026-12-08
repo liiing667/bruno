@@ -51,6 +51,12 @@ export type {
 } from './generate-code/har';
 
 export {
+  extractGraphqlOperationNames,
+  resolveGraphqlOperationName
+} from './graphql/operationSelection';
+export type { GraphqlOperationSelectionInput } from './graphql/operationSelection';
+
+export {
   BRUNO_DEFAULT_HEADERS,
   getBrunoDefaultHeaders,
   getBrunoDefaultHeaderNames,

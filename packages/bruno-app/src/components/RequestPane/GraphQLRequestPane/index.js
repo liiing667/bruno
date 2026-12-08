@@ -12,6 +12,7 @@ import QueryBuilder from 'components/RequestPane/QueryBuilder';
 import MenuDropdown from 'ui/MenuDropdown';
 import Auth from 'components/RequestPane/Auth';
 import GraphQLVariables from 'components/RequestPane/GraphQLVariables';
+import GraphQLOperationBar from 'components/RequestPane/GraphQLRequestPane/GraphQLOperationBar';
 import RequestHeaders from 'components/RequestPane/RequestHeaders';
 import Vars from 'components/RequestPane/Vars';
 import Assertions from 'components/RequestPane/Assertions';
@@ -227,6 +228,7 @@ const GraphQLRequestPane = ({ item, collection, onSchemaLoad, toggleDocs, handle
       case 'query':
         return (
           <div className={`flex flex-col h-full ${REQUEST_BODY_EDITOR_CLASS}`}>
+            <GraphQLOperationBar item={item} collection={collection} query={query} variables={variables} />
             <div className="flex-1 min-h-0">
               <QueryEditor
                 ref={queryEditorRef}

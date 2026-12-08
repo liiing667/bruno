@@ -3,7 +3,7 @@ const decomment = require('decomment');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const { getTreePathFromCollectionToItem, mergeHeaders, mergeScripts, mergeVars, getFormattedCollectionOauth2Credentials, mergeAuth } = require('../../utils/collection');
-const { getEffectiveTags, getOwnTags, getInheritedTagsFromTreePath } = require('@usebruno/common');
+const { getEffectiveTags, getOwnTags, getInheritedTagsFromTreePath, resolveGraphqlOperationName } = require('@usebruno/common');
 const { buildHeaderEntries } = require('@usebruno/js');
 const path = require('node:path');
 const { isLargeFile } = require('../../utils/filesystem');
@@ -506,11 +506,16 @@ const prepareRequest = async (item, collection = {}, abortController) => {
   }
 
   if (request.body.mode === 'graphql') {
+    const graphqlBody = get(request, 'body.graphql') || {};
+    const operationName = resolveGraphqlOperationName(graphqlBody);
     const graphqlQuery = {
-      query: get(request, 'body.graphql.query'),
+      query: graphqlBody.query,
       // https://github.com/usebruno/bruno/issues/884 - we must only parse the variables after the variable interpolation
-      variables: decomment(get(request, 'body.graphql.variables') || '{}')
+      variables: decomment(graphqlBody.variables || '{}')
     };
+    if (operationName) {
+      graphqlQuery.operationName = operationName;
+    }
     if (!contentTypeDefined) {
       axiosRequest.headers['content-type'] = 'application/json';
     }

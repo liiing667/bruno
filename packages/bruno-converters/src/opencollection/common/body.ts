@@ -35,12 +35,22 @@ export const fromOpenCollectionBody = (body: HttpRequestBody | GraphQLBody | und
 
   if (requestType === 'graphql') {
     const gqlBody = body as GraphQLBody;
+    const extendedGraphqlBody = gqlBody as GraphQLBody & {
+      operationName?: string | null;
+      variableDrafts?: Record<string, string | null> | null;
+    };
     return {
       ...defaultBody,
       mode: 'graphql',
       graphql: {
         query: gqlBody.query || '',
-        variables: gqlBody.variables || ''
+        variables: gqlBody.variables || '',
+        ...(extendedGraphqlBody.operationName
+          ? { operationName: extendedGraphqlBody.operationName }
+          : {}),
+        ...(extendedGraphqlBody.variableDrafts && Object.keys(extendedGraphqlBody.variableDrafts).length > 0
+          ? { variableDrafts: extendedGraphqlBody.variableDrafts }
+          : {})
       }
     };
   }
@@ -247,8 +257,19 @@ export const toOpenCollectionGraphqlBody = (body: BrunoHttpRequestBody | null | 
     return undefined;
   }
 
-  return {
+  const graphqlBody = body.graphql as BrunoGraphqlBody;
+  const result: GraphQLBody & Record<string, unknown> = {
     query: body.graphql.query || '',
     variables: body.graphql.variables || ''
   };
+
+  if (graphqlBody.operationName) {
+    result.operationName = graphqlBody.operationName;
+  }
+
+  if (graphqlBody.variableDrafts && Object.keys(graphqlBody.variableDrafts).length > 0) {
+    result.variableDrafts = graphqlBody.variableDrafts;
+  }
+
+  return result;
 };

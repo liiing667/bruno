@@ -617,6 +617,18 @@ ${indentString(body.sparql)}
     bru += '\n}\n\n';
   }
 
+  if (body && body.graphql && body.graphql.operationName) {
+    bru += `body:graphql:operation {\n`;
+    bru += `${indentString(body.graphql.operationName)}`;
+    bru += '\n}\n\n';
+  }
+
+  if (body && body.graphql && body.graphql.variableDrafts && Object.keys(body.graphql.variableDrafts).length) {
+    bru += `body:graphql:operation-drafts {\n`;
+    bru += `${indentString(JSON.stringify(body.graphql.variableDrafts, null, 2))}`;
+    bru += '\n}\n\n';
+  }
+
   if (body && body.graphql && body.graphql.variables) {
     bru += `body:graphql:vars {\n`;
     bru += `${indentString(body.graphql.variables)}`;

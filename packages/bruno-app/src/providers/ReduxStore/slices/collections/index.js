@@ -2101,6 +2101,44 @@ export const collectionsSlice = createSlice({
           item.draft.request.body.mode = 'graphql';
           item.draft.request.body.graphql = item.draft.request.body.graphql || {};
           item.draft.request.body.graphql.variables = action.payload.variables;
+          const operationName = item.draft.request.body.graphql.operationName;
+          if (operationName) {
+            item.draft.request.body.graphql.variableDrafts = item.draft.request.body.graphql.variableDrafts || {};
+            item.draft.request.body.graphql.variableDrafts[operationName] = action.payload.variables;
+          }
+        }
+      }
+    },
+    selectRequestGraphqlOperation: (state, action) => {
+      const collection = findCollectionByUid(state.collections, action.payload.collectionUid);
+
+      if (collection) {
+        const item = findItemInCollection(collection, action.payload.itemUid);
+
+        if (item && isItemARequest(item)) {
+          if (!item.draft) {
+            item.draft = cloneDeep(item);
+          }
+          item.draft.request.body.mode = 'graphql';
+          item.draft.request.body.graphql = item.draft.request.body.graphql || {};
+
+          const graphql = item.draft.request.body.graphql;
+          graphql.variableDrafts = graphql.variableDrafts && typeof graphql.variableDrafts === 'object'
+            ? { ...graphql.variableDrafts }
+            : {};
+
+          const previousOperationName = action.payload.fromOperationName || graphql.operationName || '';
+          if (previousOperationName && typeof graphql.variables === 'string') {
+            graphql.variableDrafts[previousOperationName] = graphql.variables;
+          }
+
+          const nextOperationName = action.payload.operationName;
+          if (!Object.prototype.hasOwnProperty.call(graphql.variableDrafts, nextOperationName)) {
+            graphql.variableDrafts[nextOperationName] = graphql.variables || '';
+          }
+
+          graphql.operationName = nextOperationName;
+          graphql.variables = graphql.variableDrafts[nextOperationName] || '';
         }
       }
     },
@@ -4487,6 +4525,7 @@ export const {
   updateRequestBody,
   updateRequestGraphqlQuery,
   updateRequestGraphqlVariables,
+  selectRequestGraphqlOperation,
   updateRequestScript,
   updateResponseScript,
   updateGrpcScript,
