@@ -1,14 +1,10 @@
 const { get, each, filter, find } = require('lodash');
 const decomment = require('decomment');
 const crypto = require('node:crypto');
-const fs = require('node:fs');
 const { getTreePathFromCollectionToItem, mergeHeaders, mergeScripts, mergeVars, getFormattedCollectionOauth2Credentials, mergeAuth } = require('../../utils/collection');
 const { getEffectiveTags, getOwnTags, getInheritedTagsFromTreePath } = require('@usebruno/common');
 const { buildHeaderEntries } = require('@usebruno/js');
-const path = require('node:path');
-const { isLargeFile } = require('../../utils/filesystem');
-
-const STREAMING_FILE_SIZE_THRESHOLD = 20 * 1024 * 1024; // 20MB
+const { confirmFileUpload } = require('../../utils/file-upload-content');
 
 const setAuthHeaders = (axiosRequest, request, collectionRoot) => {
   const collectionAuth = get(collectionRoot, 'request.auth');
@@ -465,27 +461,16 @@ const prepareRequest = async (item, collection = {}, abortController) => {
 
     const bodyFile = find(request.body.file, (param) => param.selected);
     if (bodyFile) {
-      let { filePath, contentType } = bodyFile;
+      const { filePath, contentType } = bodyFile;
+      const fileUpload = await confirmFileUpload(filePath, {
+        collectionPath,
+        signal: abortController?.signal
+      });
 
-      axiosRequest.headers['content-type'] = contentType;
-      if (filePath) {
-        if (!path.isAbsolute(filePath)) {
-          filePath = path.join(collectionPath, filePath);
-        }
-
-        try {
-          // Large files can cause "JavaScript heap out of memory" errors when loaded entirely into memory.
-          if (isLargeFile(filePath, STREAMING_FILE_SIZE_THRESHOLD)) {
-            // For large files: Use streaming to avoid memory issues
-            axiosRequest.data = fs.createReadStream(filePath);
-          } else {
-            // For smaller files: Use synchronous read for better performance
-            axiosRequest.data = fs.readFileSync(filePath);
-          }
-        } catch (error) {
-          console.error('Error reading file:', error);
-        }
-      }
+      axiosRequest.headers['content-type'] = contentType || 'application/octet-stream';
+      axiosRequest.__brunoFileUpload = fileUpload;
+    } else {
+      throw new Error('Select a file for the binary request body before sending');
     }
   }
 

@@ -34,6 +34,7 @@ const { uuid, safeStringifyJSON, safeParseJSON, parseDataFromResponse, parseData
 const { chooseFileToSave, writeFile, getCollectionFormat, hasRequestExtension } = require('../../utils/filesystem');
 const { addCookieToJar, getDomainsWithCookies, getCookieStringForUrl } = require('../../utils/cookies');
 const { createFormData } = require('../../utils/form-data');
+const { releaseBoundFileUpload } = require('../../utils/file-upload-content');
 const { findItemInCollectionByPathname, sortFolder, getAllRequestsInFolderRecursively, getEnvVars, getTreePathFromCollectionToItem, getEffectiveTagsByUid, mergeVars, sortByNameThenSequence } = require('../../utils/collection');
 const { getOAuth2TokenUsingAuthorizationCode, getOAuth2TokenUsingClientCredentials, getOAuth2TokenUsingPasswordCredentials, getOAuth2TokenUsingImplicitGrant, updateCollectionOauth2Credentials, clearOauth2CredentialsByCredentialsId } = require('../../utils/oauth2');
 const { preferencesUtil } = require('../../store/preferences');
@@ -1129,6 +1130,10 @@ const registerNetworkIpc = (mainWindow) => {
       const sseChunks = [];
       reportUnresolvedVariables();
       try {
+        if (request.__brunoFileUpload) {
+          request.data = await request.__brunoFileUpload.createReadStream({ signal: request.signal });
+        }
+
         /** @type {import('axios').AxiosResponse} */
         response = await axiosInstance(refreshExplicitHeaderNames(request));
         isResponseStream = hasStreamHeaders(response.headers);
@@ -1174,6 +1179,9 @@ const registerNetworkIpc = (mainWindow) => {
             timeline: error.timeline
           });
         }
+      }
+      finally {
+        await releaseBoundFileUpload(request);
       }
 
       // Continue with the rest of the request lifecycle - post response vars, script, assertions, tests
@@ -2020,6 +2028,10 @@ const registerNetworkIpc = (mainWindow) => {
 
             let response, responseTime;
             try {
+              if (request.__brunoFileUpload) {
+                request.data = await request.__brunoFileUpload.createReadStream({ signal: request.signal });
+              }
+
               /** @type {import('axios').AxiosResponse} */
               response = await axiosInstance(refreshExplicitHeaderNames(request));
               response.data = await promisifyStream(response.data, currentAbortController, false);
@@ -2105,6 +2117,9 @@ const registerNetworkIpc = (mainWindow) => {
                 // if it's not a network error, don't continue
                 throw error;
               }
+            }
+            finally {
+              await releaseBoundFileUpload(request);
             }
 
             let postResponseScriptResult;

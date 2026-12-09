@@ -8,6 +8,7 @@ const { addCookieToJar, getCookieStringForUrl } = require('../../utils/cookies')
 const { preferencesUtil } = require('../../store/preferences');
 const { safeStringifyJSON } = require('../../utils/common');
 const { createFormData } = require('../../utils/form-data');
+const { isBoundFileUpload } = require('../../utils/file-upload-content');
 const {
   getSentHeaders,
   applyOmitConnectionToAxiosConfig,
@@ -57,6 +58,26 @@ const getTld = (hostname) => {
   }
 
   return hostname.substring(hostname.lastIndexOf('.') + 1);
+};
+
+const replayConfirmedFileUpload = async (requestConfig, timeline) => {
+  const fileUpload = requestConfig.__brunoFileUpload;
+  if (!isBoundFileUpload(fileUpload)) {
+    return;
+  }
+
+  const previousStream = requestConfig.data;
+  if (previousStream && typeof previousStream.destroy === 'function' && !previousStream.destroyed) {
+    previousStream.destroy();
+  }
+
+  requestConfig.data = await fileUpload.createReadStream({ signal: requestConfig.signal });
+
+  timeline.push({
+    timestamp: new Date(),
+    type: 'info',
+    message: `Replaying confirmed file content (${fileUpload.size} bytes, SHA-256 ${fileUpload.sha256}) for ${requestConfig.method?.toUpperCase?.() || 'request'} redirect`
+  });
 };
 
 const checkConnection = (host, port) =>
@@ -581,6 +602,8 @@ function makeAxiosInstance({
                 requestConfig.collectionPath = error.config.collectionPath;
               }
             }
+
+            await replayConfirmedFileUpload(requestConfig, timeline);
           }
 
           if (preferencesUtil.shouldSendCookies()) {
