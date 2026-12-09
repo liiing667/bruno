@@ -20,6 +20,7 @@ import ResponsePaneActions from './ResponsePaneActions';
 import QueryResultTypeSelector from './QueryResult/QueryResultTypeSelector/index';
 import { useInitialResponseFormat, useResponsePreviewFormatOptions } from './QueryResult/index';
 import SkippedRequest from './SkippedRequest';
+import StoppedCallsSummary from './StoppedCallsSummary';
 import ClearTimeline from './ClearTimeline/index';
 import HeightBoundContainer from 'ui/HeightBoundContainer';
 import ResponseStopWatch from 'components/ResponsePane/ResponseStopWatch';
@@ -307,6 +308,7 @@ const ResponsePane = ({ item, collection }) => {
       <section className="response-pane-content">
         {isLoading ? <Overlay item={item} collection={collection} /> : null}
         {alertsSection}
+        {item.stoppedCallSummary ? <StoppedCallsSummary summary={item.stoppedCallSummary} /> : null}
         <div
           className={classnames('response-tab-content', { hidden: responsePaneErrors.isCardFullPane })}
           data-testid="response-tab-content"

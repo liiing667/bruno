@@ -130,6 +130,12 @@ const buildScriptedEntry = ({
 
 type SendRequestOptions = {
   onComplete?: (entry: SendRequestEntry) => void;
+  /**
+   * Optional AbortSignal supplied by the host's execution context. When the
+   * user stops the parent request, aborting it cancels every in-flight
+   * `bru.sendRequest` call instead of leaving orphaned sub-requests behind.
+   */
+  signal?: AbortSignal;
 };
 
 /**
@@ -142,6 +148,7 @@ type SendRequestOptions = {
  */
 const createSendRequest = (config?: SendRequestConfig, options?: SendRequestOptions) => {
   const onComplete = options?.onComplete;
+  const hostSignal = options?.signal;
 
   /** bru.runRequest gets its timeline from the pipeline it runs through. bru.sendRequest has no
    *  pipeline, so build the same entries here or its Timeline has no Network tab and no headers. */
@@ -196,6 +203,17 @@ const createSendRequest = (config?: SendRequestConfig, options?: SendRequestOpti
     const normalizedConfig: AxiosRequestConfig = typeof requestConfig === 'string'
       ? { url: requestConfig }
       : { ...requestConfig };
+
+    // A stop on the parent request cancels this sub-request too. An explicit
+    // per-call signal still wins, so user-provided cancellation keeps working.
+    if (hostSignal && !normalizedConfig.signal) {
+      normalizedConfig.signal = hostSignal;
+    }
+    if (hostSignal?.aborted) {
+      const abortedError = new Error('Request cancelled') as any;
+      abortedError.code = 'ERR_CANCELED';
+      throw abortedError;
+    }
 
     // If config is provided, create agents with the request URL for proper proxy bypass
     if (config) {

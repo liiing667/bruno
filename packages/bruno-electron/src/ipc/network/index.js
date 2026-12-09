@@ -53,8 +53,26 @@ const { requestExchanges } = require('../../services/request-exchange');
 const { singleRequestEntries } = require('../../services/single-request-entries');
 const { transaction } = require('../../services/sqlite');
 const { notifyRequestExchangesChanged } = require('../sqlite');
+const {
+  createExecution,
+  getExecution,
+  removeExecution,
+  cancelExecution,
+  ExecutionCancelledError,
+  isExecutionCancelled
+} = require('../../services/execution/execution-registry');
 
 const ERROR_OCCURRED_WHILE_EXECUTING_REQUEST = 'Error occurred while executing the request!';
+
+// Fixed local services used by scripted sub-requests accept at most this many
+// simultaneous connections. Per-execution queuing keeps 12 independent calls
+// (3 batches x 200ms) comfortably inside the 1.2s readability budget.
+const DEFAULT_SCRIPT_MAX_CONCURRENCY = 4;
+
+const getScriptMaxConcurrency = (collection) => {
+  const configured = Number(get(collection, 'brunoConfig.scripts.maxConcurrentRequests'));
+  return Number.isInteger(configured) && configured > 0 ? configured : DEFAULT_SCRIPT_MAX_CONCURRENCY;
+};
 
 const saveCookies = (url, headers) => {
   if (preferencesUtil.shouldStoreCookies()) {
@@ -571,7 +589,16 @@ const registerNetworkIpc = (mainWindow) => {
     };
   };
 
-  const sendVariableUpdates = (result, { collectionUid, requestUid, collection }) => {
+  const sendVariableUpdates = (result, { collectionUid, requestUid, collection, executionContext = null }) => {
+    // Generation fence: a stopped or superseded execution must never write its
+    // variables into a newer run. Without this, promises the old script did not
+    // await could overwrite the variables the new run already set.
+    if (executionContext && !executionContext.isCurrent()) {
+      return;
+    }
+    if (mainWindow.isDestroyed()) {
+      return;
+    }
     if (result.runtimeVariables) {
       mainWindow.webContents.send('main:runtime-variables-update', {
         runtimeVariables: result.runtimeVariables,
@@ -658,7 +685,7 @@ const registerNetworkIpc = (mainWindow) => {
         collectionName
       );
 
-      sendVariableUpdates(scriptResult, { collectionUid, requestUid, collection });
+      sendVariableUpdates(scriptResult, { collectionUid, requestUid, collection, executionContext: request.executionContext });
       resetOauth2Credentials({ oauth2CredentialsToReset: scriptResult.oauth2CredentialsToReset, request, collectionUid });
 
       const domainsWithCookies = await getDomainsWithCookies();
@@ -760,7 +787,7 @@ const registerNetworkIpc = (mainWindow) => {
       );
 
       if (result) {
-        sendVariableUpdates(result, { collectionUid, requestUid, collection });
+        sendVariableUpdates(result, { collectionUid, requestUid, collection, executionContext: request.executionContext });
       }
 
       if (result?.error) {
@@ -788,7 +815,7 @@ const registerNetworkIpc = (mainWindow) => {
         collectionName
       );
 
-      sendVariableUpdates(scriptResult, { collectionUid, requestUid, collection });
+      sendVariableUpdates(scriptResult, { collectionUid, requestUid, collection, executionContext: request.executionContext });
       resetOauth2Credentials({ oauth2CredentialsToReset: scriptResult.oauth2CredentialsToReset, request, collectionUid });
 
       const domainsWithCookiesPost = await getDomainsWithCookies();
@@ -797,7 +824,7 @@ const registerNetworkIpc = (mainWindow) => {
     return scriptResult;
   };
 
-  const runRequest = async ({ item, collection, workspaceUid, envVars, processEnvVars, runtimeVariables, runInBackground = false, callerBru = null, parentExecutionMode = null, parentRunnerEventData = null, parentRequestUid = null, parentUnresolvedVariables = null }) => {
+  const runRequest = async ({ item, collection, workspaceUid, envVars, processEnvVars, runtimeVariables, runInBackground = false, callerBru = null, parentExecutionMode = null, parentRunnerEventData = null, parentRequestUid = null, parentUnresolvedVariables = null, parentExecutionContext = null }) => {
     const collectionUid = collection.uid;
     const itemUid = item?.uid;
     const collectionPath = collection.pathname;
@@ -807,6 +834,17 @@ const registerNetworkIpc = (mainWindow) => {
     const requestUid = item.requestUid || parentRequestUid || uuid();
     const exchangeUid = parentRequestUid && !item.requestUid ? uuid() : requestUid;
     let unresolvedVariables = null;
+
+    // Top-level invocations own an execution context; nested bru.runRequest()
+    // calls join the parent's so Stop aborts the whole tree and one generation
+    // fence covers every scripted sub-request.
+    const executionContext = runInBackground
+      ? parentExecutionContext
+      : createExecution({
+        cancelTokenUid,
+        requestUid,
+        maxConcurrent: getScriptMaxConcurrency(collection)
+      });
 
     const itemHistoryLogger = runInBackground ? async () => {} : historyLogger(workspaceUid, collectionUid, itemUid, exchangeUid);
     const finishExchange = (response) => {
@@ -863,12 +901,48 @@ const registerNetworkIpc = (mainWindow) => {
 
           const startedAt = Date.now();
           let res, err;
+          const childHandle = executionContext
+            ? executionContext.registerChild({
+              source: 'runRequest',
+              method: _item.request?.method,
+              url: _item.request?.url
+            })
+            : null;
           try {
-            res = await runRequest({ item: _item, collection, workspaceUid, envVars, processEnvVars, runtimeVariables, runInBackground: true, callerBru, parentExecutionMode, parentRunnerEventData, parentRequestUid: requestUid, parentUnresolvedVariables: unresolvedVariables });
+            const runNested = () =>
+              runRequest({ item: _item, collection, workspaceUid, envVars, processEnvVars, runtimeVariables, runInBackground: true, callerBru, parentExecutionMode, parentRunnerEventData, parentRequestUid: requestUid, parentUnresolvedVariables: unresolvedVariables, parentExecutionContext: executionContext });
+            if (executionContext) {
+              // markInFlight only once a concurrency slot is granted, i.e. the
+              // call is actually about to touch the network. A waiter rejected
+              // by drain() stays 'queued' and is reported as aborted-before-send.
+              res = await executionContext.limiter.run(
+                runNested,
+                new ExecutionCancelledError(),
+                () => childHandle?.markInFlight()
+              );
+            } else {
+              res = await runNested();
+            }
           } catch (e) {
             err = e;
           }
           const completedAt = Date.now();
+          if (childHandle) {
+            if (isExecutionCancelled(err) && childHandle.entry.status === 'queued') {
+              // Never got a concurrency slot: nothing was written to the wire.
+              childHandle.fail(err);
+            } else if (isExecutionCancelled(err)) {
+              // Slot was granted and the request was (or may have been) sent
+              // before the abort landed — its server effect is unknown.
+              childHandle.markUnverified();
+            } else if (err) {
+              childHandle.fail(err);
+            } else if (res?.isCancel) {
+              childHandle.markUnverified();
+            } else {
+              childHandle.complete(res);
+            }
+          }
           const sent = res?.requestSent || {};
           // Cancel/network-error early-returns don't include requestSent; fall back
           const fallbackRequest = _item.request || {};
@@ -940,12 +1014,17 @@ const registerNetworkIpc = (mainWindow) => {
       cancelTokenUid
     });
 
-    const abortController = new AbortController();
+    // Top-level runs own the controller via their execution context; nested
+    // bru.runRequest() calls reuse the parent's so one Stop aborts the whole tree.
+    const abortController = executionContext?.abortController || new AbortController();
     let request;
     try {
       request = await prepareRequest(item, collection, abortController);
     } catch (error) {
       finishExchange({ error: error.message || ERROR_OCCURRED_WHILE_EXECUTING_REQUEST });
+      if (!runInBackground) {
+        removeExecution(cancelTokenUid);
+      }
       throw error;
     }
     if (!runInBackground || parentUnresolvedVariables) {
@@ -973,6 +1052,10 @@ const registerNetworkIpc = (mainWindow) => {
 
     request.__bruno__executionMode = 'standalone';
     request.responseType = 'stream';
+    // Expose the execution context to every script runtime (pre-request,
+    // post-response, tests) so bru.sendRequest inherits the cancel signal and
+    // stale writes can be fenced after Stop.
+    request.executionContext = executionContext;
     // flag to see if the stream needs to be handled as an actual stream or
     // is it just a data stream from axios
     let isResponseStream = false;
@@ -984,7 +1067,11 @@ const registerNetworkIpc = (mainWindow) => {
 
     try {
       request.signal = abortController.signal;
-      saveCancelToken(cancelTokenUid, abortController);
+      // Nested calls share the parent's controller; only the root owns the
+      // renderer-facing cancel token registry entry.
+      if (!runInBackground) {
+        saveCancelToken(cancelTokenUid, abortController);
+      }
 
       // Build certsAndProxyConfig for bru.sendRequest
       const certsAndProxyConfig = await buildCertsAndProxyConfig({
@@ -1022,7 +1109,7 @@ const registerNetworkIpc = (mainWindow) => {
         preRequestScriptResult = preRequestError.partialResults;
         // Forward any variable mutations the script made before throwing so the UI
         // and disk stay in sync with the partial test results we're about to render.
-        sendVariableUpdates(preRequestScriptResult, { collectionUid, requestUid, collection });
+        sendVariableUpdates(preRequestScriptResult, { collectionUid, requestUid, collection, executionContext });
       }
 
       emitScriptedRequestEvents('pre-request', preRequestScriptResult);
@@ -1049,6 +1136,31 @@ const registerNetworkIpc = (mainWindow) => {
       });
 
       if (preRequestError) {
+        // Stop pressed while the pre-request script (and its sub-requests) was
+        // running. Return the same cancelled response shape as an axios abort
+        // instead of surfacing it as an ordinary script error.
+        if (isExecutionCancelled(preRequestError) || (executionContext && executionContext.cancelled)) {
+          if (!runInBackground && executionContext && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('main:run-request-event', {
+              type: 'execution-stopped',
+              collectionUid,
+              itemUid: item.uid,
+              requestUid,
+              cancelTokenUid,
+              calls: executionContext.snapshot()
+            });
+          }
+          const cancelledResponse = finishExchange({
+            statusText: 'REQUEST_CANCELLED',
+            isCancel: true,
+            error: 'REQUEST_CANCELLED'
+          });
+          if (!runInBackground) {
+            deleteCancelToken(cancelTokenUid);
+            removeExecution(cancelTokenUid);
+          }
+          return cancelledResponse;
+        }
         finishExchange({ error: preRequestError.message || ERROR_OCCURRED_WHILE_EXECUTING_REQUEST });
         return Promise.reject(preRequestError);
       }
@@ -1139,18 +1251,37 @@ const registerNetworkIpc = (mainWindow) => {
         }
         responseTime = measureResponseTime(response.config.metadata);
       } catch (error) {
-        deleteCancelToken(cancelTokenUid);
+        if (!runInBackground) {
+          deleteCancelToken(cancelTokenUid);
+        }
 
         // if it's a cancel request, don't continue
-        if (axios.isCancel(error)) {
+        if (axios.isCancel(error) || isExecutionCancelled(error)) {
+          // Itemise every scripted external call: completed, aborted before
+          // send, or unverified (sent, then stopped — effect cannot be claimed
+          // rolled back). The renderer renders this as the Stop summary.
+          if (!runInBackground && executionContext && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('main:run-request-event', {
+              type: 'execution-stopped',
+              collectionUid,
+              itemUid: item.uid,
+              requestUid,
+              cancelTokenUid,
+              calls: executionContext.snapshot()
+            });
+          }
           // we are not rejecting the promise here and instead returning a response object with `error` which is handled in the `send-http-request` invocation
           // timeline prop won't be accessible in the usual way in the renderer process if we reject the promise
-          return finishExchange({
+          const cancelledResponse = finishExchange({
             statusText: 'REQUEST_CANCELLED',
             isCancel: true,
             error: 'REQUEST_CANCELLED',
             timeline: error.timeline
           });
+          if (!runInBackground) {
+            removeExecution(cancelTokenUid);
+          }
+          return cancelledResponse;
         }
         if (error?.response) {
           response = error.response;
@@ -1162,7 +1293,7 @@ const registerNetworkIpc = (mainWindow) => {
           responseTime = measureResponseTime(response.config.metadata);
         } else {
           await executeRequestOnFailHandler(request, error, (onFailScriptResult) => {
-            sendVariableUpdates(onFailScriptResult, { collectionUid, requestUid, collection });
+            sendVariableUpdates(onFailScriptResult, { collectionUid, requestUid, collection, executionContext });
           });
 
           // if it's not a network error, don't continue
@@ -1226,7 +1357,7 @@ const registerNetworkIpc = (mainWindow) => {
         if (postResponseError?.partialResults) {
           postResponseScriptResult = postResponseError.partialResults;
           // Forward any variable mutations the script made before throwing.
-          sendVariableUpdates(postResponseScriptResult, { collectionUid, requestUid, collection });
+          sendVariableUpdates(postResponseScriptResult, { collectionUid, requestUid, collection, executionContext });
         }
 
         emitScriptedRequestEvents('post-response', postResponseScriptResult);
@@ -1321,7 +1452,7 @@ const registerNetworkIpc = (mainWindow) => {
             collectionUid
           });
 
-          sendVariableUpdates(testResults, { collectionUid, requestUid, collection });
+          sendVariableUpdates(testResults, { collectionUid, requestUid, collection, executionContext });
           resetOauth2Credentials({ oauth2CredentialsToReset: testResults.oauth2CredentialsToReset, request, collectionUid });
 
           !runInBackground && notifyScriptExecution({
@@ -1394,7 +1525,9 @@ const registerNetworkIpc = (mainWindow) => {
       // A stream's response is stored once it closes and its body is rebuilt.
       return isResponseStream ? result : finishExchange(result);
     } catch (error) {
-      deleteCancelToken(cancelTokenUid);
+      if (!runInBackground) {
+        deleteCancelToken(cancelTokenUid);
+      }
       // A failed authorization has no credentials for `main:credentials-update`, but the hops it made
       // before failing explain the failure, so they still reach the timeline.
       if (request.oauth2 && error?.debugInfo) {
@@ -1415,16 +1548,49 @@ const registerNetworkIpc = (mainWindow) => {
         }
       }
 
+      if (isExecutionCancelled(error) || (executionContext && executionContext.cancelled)) {
+        if (!runInBackground && executionContext && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('main:run-request-event', {
+            type: 'execution-stopped',
+            collectionUid,
+            itemUid: item.uid,
+            requestUid,
+            cancelTokenUid,
+            calls: executionContext.snapshot()
+          });
+        }
+        const cancelledResponse = finishExchange({
+          statusText: 'REQUEST_CANCELLED',
+          isCancel: true,
+          error: 'REQUEST_CANCELLED',
+          timeline: error?.timeline,
+          requestSent
+        });
+        if (!runInBackground) {
+          removeExecution(cancelTokenUid);
+        }
+        return cancelledResponse;
+      }
+
       // we are not rejecting the promise here and instead returning a response object with `error` which is handled in the `send-http-request` invocation
       // timeline prop won't be accessible in the usual way in the renderer process if we reject the promise
-      return finishExchange({
+      const errorResponse = finishExchange({
         status: error?.status,
         error: error?.message || ERROR_OCCURRED_WHILE_EXECUTING_REQUEST,
         timeline: error?.timeline,
         requestSent
       });
+      if (!runInBackground) {
+        removeExecution(cancelTokenUid);
+      }
+      return errorResponse;
     } finally {
       reportUnresolvedVariables();
+      // Normal completion path (success, non-cancelled). Cancellation paths
+      // remove the context explicitly above; this is a defensive no-op there.
+      if (!runInBackground && !executionContext?.cancelled) {
+        removeExecution(cancelTokenUid);
+      }
     }
   };
 
@@ -1540,11 +1706,20 @@ const registerNetworkIpc = (mainWindow) => {
 
   ipcMain.handle('cancel-http-request', async (event, cancelTokenUid) => {
     return new Promise((resolve, reject) => {
+      // Execution-aware cancel: abort the parent and every scripted sub-request
+      // in one move, and return the itemised call summary so the renderer can
+      // enumerate completed / aborted / unverified external effects.
+      const stopped = cancelExecution(cancelTokenUid);
       if (cancelTokenUid && cancelTokens[cancelTokenUid]) {
         const abortController = cancelTokens[cancelTokenUid];
         deleteCancelToken(cancelTokenUid);
         abortController.abort();
-        resolve();
+        resolve(stopped ? { cancelled: true, calls: stopped.snapshot } : { cancelled: true });
+      } else if (stopped) {
+        // The token may already have been removed (e.g. cancel during the
+        // pre-request script, before saveCancelToken ran) but the execution
+        // context is still live — its abort does the work.
+        resolve({ cancelled: true, calls: stopped.snapshot });
       } else {
         reject(new Error('cancel token not found'));
       }

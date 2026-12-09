@@ -38,6 +38,9 @@ class ScriptRuntime {
     const assertionResults = request?.assertionResults || [];
     const certsAndProxyConfig = request?.certsAndProxyConfig;
     const scriptPath = request?.pathname;
+    // Host-side execution lifecycle (cancel signal + generation fence). Optional:
+    // unit tests and other embedders don't have to supply one.
+    const executionContext = request?.executionContext || null;
     const bru = new Bru({
       runtime: this.runtime,
       envVariables,
@@ -54,7 +57,8 @@ class ScriptRuntime {
       promptVariables,
       certsAndProxyConfig,
       requestUrl: request?.url,
-      onUnresolved: getUnresolvedVariableCollector(request)
+      onUnresolved: getUnresolvedVariableCollector(request),
+      executionContext
     });
     const req = new BrunoRequest(request);
 
@@ -189,6 +193,7 @@ class ScriptRuntime {
     const assertionResults = request?.assertionResults || {};
     const certsAndProxyConfig = request?.certsAndProxyConfig;
     const scriptPath = request?.pathname;
+    const executionContext = request?.executionContext || null;
     const bru = new Bru({
       runtime: this.runtime,
       envVariables,
@@ -205,7 +210,8 @@ class ScriptRuntime {
       promptVariables,
       certsAndProxyConfig,
       requestUrl: request?.url,
-      onUnresolved: getUnresolvedVariableCollector(request)
+      onUnresolved: getUnresolvedVariableCollector(request),
+      executionContext
     });
     const req = new BrunoRequest(request);
     const res = new BrunoResponse(response);

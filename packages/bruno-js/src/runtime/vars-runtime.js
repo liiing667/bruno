@@ -38,6 +38,7 @@ class VarsRuntime {
 
     const promptVariables = request?.promptVariables || {};
     const certsAndProxyConfig = request?.certsAndProxyConfig;
+    const executionContext = request?.executionContext || null;
     const bru = new Bru({
       runtime: this.runtime,
       envVariables,
@@ -52,7 +53,8 @@ class VarsRuntime {
       promptVariables,
       certsAndProxyConfig,
       requestUrl: request?.url,
-      onUnresolved: getUnresolvedVariableCollector(request)
+      onUnresolved: getUnresolvedVariableCollector(request),
+      executionContext
     });
     const req = new BrunoRequest(request);
     const res = createResponseParser(response);

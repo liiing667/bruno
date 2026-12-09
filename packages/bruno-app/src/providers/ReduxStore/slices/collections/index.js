@@ -57,6 +57,37 @@ const FILE_DERIVED_FOLDER_FIELDS = [
   'root'
 ];
 
+/**
+ * Generation fence for script-driven variable events.
+ *
+ * A stopped or superseded execution's late IPC events must not overwrite the
+ * variables of the run currently on screen. Every variable event carries the
+ * originating requestUid; when the item has since moved to another invocation
+ * (new requestUid, or null after Stop) the event is stale and is dropped.
+ *
+ * Events without a requestUid (legacy embedders / runner flows) are allowed.
+ */
+const isStaleRequestUid = (collections, { collectionUid, itemUid, requestUid }) => {
+  if (!requestUid) {
+    return false;
+  }
+  const collection = findCollectionByUid(collections, collectionUid);
+  if (!collection) {
+    return false;
+  }
+  const items = flattenItems(collection.items || []);
+  if (itemUid) {
+    const item = findItemInCollection(collection, itemUid);
+    if (!item) {
+      return false;
+    }
+    return item.requestUid !== requestUid;
+  }
+  // Collection-scoped event (no itemUid): stale when no live item still owns
+  // this execution generation.
+  return !items.some((candidate) => candidate.requestUid === requestUid);
+};
+
 // Derive from the config on disk only — never keep a previous collection.format.
 // After a migrate-to-yml followed by a git revert to bru, a stale 'yml' would hide
 // the "Convert to YML" action forever.
@@ -612,6 +643,11 @@ export const collectionsSlice = createSlice({
     },
     scriptEnvironmentUpdateEvent: (state, action) => {
       const { collectionUid, envVariables, requestUid } = action.payload;
+      // Drop late writes from a stopped/superseded execution so an old script
+      // can never revert variables a newer run already set.
+      if (isStaleRequestUid(state.collections, action.payload)) {
+        return;
+      }
       const collection = findCollectionByUid(state.collections, collectionUid);
 
       if (collection) {
@@ -670,7 +706,10 @@ export const collectionsSlice = createSlice({
       }
     },
     runtimeVariablesUpdateEvent: (state, action) => {
-      const { collectionUid, runtimeVariables } = action.payload;
+      const { collectionUid, runtimeVariables, requestUid } = action.payload;
+      if (isStaleRequestUid(state.collections, action.payload)) {
+        return;
+      }
       const collection = findCollectionByUid(state.collections, collectionUid);
       if (collection) {
         collection.runtimeVariables = runtimeVariables;
@@ -3525,6 +3564,7 @@ export const collectionsSlice = createSlice({
       item.beforeMessageSendTestResults = [];
       item.afterMessageReceiveTestResults = [];
       item.unresolvedVariables = null;
+      item.stoppedCallSummary = null;
     },
     runRequestEvent: (state, action) => {
       const { itemUid, collectionUid, type, requestUid } = action.payload;
@@ -3608,6 +3648,17 @@ export const collectionsSlice = createSlice({
 
           if (type === 'unresolved-variables') {
             item.unresolvedVariables = action.payload.unresolvedVariables;
+          }
+
+          if (type === 'execution-stopped') {
+            // Itemised external-call audit after Stop: which scripted calls
+            // completed, which were aborted before send, and which remain
+            // unverified (sent, then stopped — effect unknown, not rolled back).
+            item.stoppedCallSummary = {
+              timestamp: Date.now(),
+              requestUid,
+              calls: action.payload.calls || []
+            };
           }
         }
       }

@@ -320,10 +320,25 @@ export const deleteGlobalEnvironment = ({ environmentUid }) => (dispatch, getSta
   });
 };
 
-export const globalEnvironmentsUpdateEvent = ({ globalEnvironmentVariables }) => (dispatch, getState) => {
+export const globalEnvironmentsUpdateEvent = ({ globalEnvironmentVariables, requestUid, collectionUid }) => (dispatch, getState) => {
   if (!globalEnvironmentVariables) return;
 
   const state = getState();
+
+  // Generation fence: a stopped/superseded execution's late global-env writes
+  // must not overwrite the run currently on screen.
+  if (requestUid && collectionUid) {
+    const collection = state.collections?.collections?.find((c) => c.uid === collectionUid);
+    const items = collection?.items || [];
+    const flatten = (list) => (list || []).flatMap((entry) => [
+      entry,
+      ...(entry.items ? flatten(entry.items) : [])
+    ]);
+    const stillOwned = flatten(items).some((candidate) => candidate.requestUid === requestUid);
+    if (collection && !stillOwned) {
+      return;
+    }
+  }
 
   const globalEnvironments = state?.globalEnvironments?.globalEnvironments || [];
   const environmentUid = state?.globalEnvironments?.activeGlobalEnvironmentUid;

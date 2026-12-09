@@ -19,6 +19,7 @@ import {
   findEnvironmentInCollection,
   findItemInCollection,
   findParentItemInCollection,
+  flattenItems,
   isItemAFolder,
   refreshUidsInItem,
   isItemARequest,
@@ -2796,12 +2797,20 @@ export const persistActiveEnvironment = (collectionUid) => (dispatch, getState) 
     .catch((err) => console.error('Failed to persist environment during script execution:', err));
 };
 
-export const collectionVariablesUpdateEvent = ({ collectionVariables, collectionUid }) => (dispatch, getState) => {
+export const collectionVariablesUpdateEvent = ({ collectionVariables, collectionUid, requestUid }) => (dispatch, getState) => {
   if (!collectionVariables || !collectionUid) return;
 
   const state = getState();
   const collection = findCollectionByUid(state.collections.collections, collectionUid);
   if (!collection) return;
+
+  // Generation fence: ignore late writes from a stopped or re-sent execution.
+  if (requestUid) {
+    const stillOwned = flattenItems(collection.items).some((candidate) => candidate.requestUid === requestUid);
+    if (!stillOwned) {
+      return;
+    }
+  }
 
   const savedVars = get(collection, 'root.request.vars.req', []);
   const draftVars = collection.draft?.root

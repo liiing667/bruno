@@ -148,6 +148,9 @@ class Bru {
    * @property {object} [options.certsAndProxyConfig.systemProxyConfig] - System proxy configuration
    * @property {string} [options.requestUrl] - The URL of the current request (used for cookie access)
    * @property {function(string): void} [options.onUnresolved] - Called with each variable a script reads or interpolates that is not defined
+   * @property {object} [options.executionContext] - Host-side execution lifecycle handle. Its
+   *   abort signal is forwarded to every `bru.sendRequest`, and its guards fence off state
+   *   mutations from stale runs after Stop or a quick re-send.
    */
   constructor({
     runtime,
@@ -165,7 +168,8 @@ class Bru {
     promptVariables,
     certsAndProxyConfig,
     requestUrl,
-    onUnresolved
+    onUnresolved,
+    executionContext
   }) {
     /** @internal */
     this.envVariables = envVariables || {};
@@ -192,6 +196,8 @@ class Bru {
     /** @internal */
     this.collectionName = collectionName;
     this.#onUnresolved = onUnresolved;
+    /** @internal Host execution context (cancel signal, generation guards). May be absent in unit tests. */
+    this.executionContext = executionContext || null;
     // Set by the host-side __bruSetScope global at the top of each segment's IIFE.
     /** @internal */
     this._currentScope = null;
@@ -218,6 +224,7 @@ class Bru {
     this.sendRequest = (...args) => {
       const scopeSnapshot = this._currentScope ? { ...this._currentScope } : null;
       const send = createSendRequest(certsAndProxyConfig, {
+        signal: executionContext?.signal,
         onComplete: (entry) =>
           this._recordScriptedRequest({ source: 'sendRequest', scope: scopeSnapshot, ...entry })
       });
